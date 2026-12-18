@@ -1,0 +1,2248 @@
+1          /* cap input rows for the captured run */
+2          options obs=100;
+NOTE: Option OBS changed to 100.
+3
+4          /*=====================================================================
+5          Program Name            : parmv.sas
+6          Purpose                 : Macro parameter validation utility.
+7                                    Returns parmerr=1 and writes ERROR message
+8                                    to log for parameters with invalid values.
+9          SAS Version             : SAS 8.2
+10         Input Data              : N/A
+11         Output Data             : N/A
+12
+13         Macros Called           : None
+14
+15         Originally Written by   : Tom Hoffman
+16         Date                    : 09SEP1996
+17         Program Version #       : 1.0
+18
+19         =======================================================================
+20
+21         Scott Bass (sas_l_739@yahoo.com.au)
+22
+23         This code is licensed under the Unlicense license.
+24         For more information, please refer to http://unlicense.org/UNLICENSE.
+25
+26         This is free and unencumbered software released into the public domain.
+27
+28         Anyone is free to copy, modify, publish, use, compile, sell, or
+29         distribute this software, either in source code form or as a compiled
+30         binary, for any purpose, commercial or non-commercial, and by any
+31         means.
+32
+33         This is original work created by Tom Hoffman.
+34         Placed into the public domain with permission.
+35
+36         =======================================================================
+37
+38         Modification History    :
+39
+40         Programmer              : Tom Hoffman
+41         Date                    : 16MAR1998
+42         Change/reason           : Replaced QTRIM autocall macro with QSYSFUNC
+43                                   and TRIM in order to avoid conflict with the
+44                                   i command line macro.
+45         Program Version #       : 1.1
+46
+47         Programmer              : Tom Hoffman
+48         Date                    : 04OCT1999
+49         Change/reason           : Added _val=NONNEGATIVE. Converted _val=0 1 to
+50                                   map N NO F FALSE OFF --> 0 and Y YES T TRUE
+51                                   ON --> 1. Added _varchk parameter to support
+52                                   variables assumed to be defined before macro
+53                                   invocation.
+54         Program Version #       : 1.2
+55
+56         Programmer              : Tom Hoffman
+57         Date                    : 12APR00
+58         Change/reason           : Changed the word 'parameter' in the message
+59                                   text to 'macro variable' when _varchk=1.
+60                                   Fixed NONNEGATIVE option.
+61         Program Version #       : 1.3
+62
+63         Programmer              : Tom Hoffman
+64         Date                    : 10JUN01
+65         Change/reason           : Added _DEF parameter. Returned S_MSG global
+66                                   macro variable.
+67         Program Version #       : 1.4
+68
+69         =====================================================================*/
+70
+71         /*---------------------------------------------------------------------
+72         Usage:
+73
+74         %macro test;
+75
+76         %local macro parmerr;
+77         %let macro = TEST;
+78
+79         %parmv(INTERVAL,   _req=1,_words=1)
+80         %parmv(IVAR,       _req=1)
+81
+82         %if (%length(&visit) > 7) %then
+83            %parmv(IVAR,    _msg=SAS name containing 7 or less characters)
+84         ;
+85         %parmv(LZERO,      _req=1)
+86         %parmv(UZERO,      _req=1)
+87         %parmv(HIGH,       _req=1,_val=0 1)
+88         %parmv(DAY,        _req=1)
+89         %parmv(PRINT,      _req=1,_val=0 1)
+90
+91         %if (&parmerr) %then %goto quit;
+92         ....
+93         %quit:
+94
+95         %mend test;
+96
+97         -----------------------------------------------------------------------
+98         Notes:
+99
+100        =======================================================================
+101        This code was developed by HOFFMAN CONSULTING as part of a FREEWARE
+102        macro tool set. Its use is restricted to current and former clients of
+103        HOFFMAN CONSULTING as well as other professional colleagues. Questions
+104        and suggestions may be sent to TRHoffman@sprynet.com.
+105
+106        Note:  I have received permission from Tom Hoffman to use this macro.
+107        Scott Bass
+108        =======================================================================
+109
+110        The calling macro requires two local variables, PARMERR and MACRO,
+111        where MACRO's value equals the name of the calling macro.
+112
+113        Invoke macro %parmv once for each macro parameter. After the last
+114        invocation branch to the macro's end whenever PARMERR equals 1 (e.g.,
+115        %if (&parmerr) %then %goto quit;).
+116
+117        Macro %parmv can be disabled (except for changing case) by setting the
+118        global macro variable S_PARMV to 0.
+119
+120        Macros using the %parmv tool may not have any parameters in common
+121        with parmv parameters.
+122
+123        Use the _MSG parameter to set parmerr to 1 and issue a message based on
+124        validation criteria within the calling program.
+125
+126        Note that for efficiency reasons, parmv does not validate its own
+127        parameters. Only code valid values for the _REQ, _WORDS, _CASE, and
+128        _VARCHK parameters.
+129
+130        For macros that require 'many' non-parameter macro variables that may
+131        not be defined by the programming environment, consider using the
+132        CHKMVARS macro rather than setting _varchk=1. Both methods will work,
+133        but note that DICTIONARY.MACROS is opened each time that parmv is
+134        invoked with _varchk=1.
+135        --------------------------------------------------------------------*/
+136
+137        %macro parmv
+138        /*---------------------------------------------------------------------
+139        Macro parameter validation utility. Returns parmerr=1 and writes
+140        ERROR message to log for parameters with invalid values.
+141        ---------------------------------------------------------------------*/
+142        (_PARM     /* Macro parameter name (REQ)                             */
+143        ,_VAL=     /* List of valid values or POSITIVE for any positive      */
+144                   /* integer or NONNEGATIVE for any non-negative integer.   */
+145                   /* When _val=0 1, OFF N NO F FALSE and ON Y YES T TRUE    */
+146                   /* (case insensitive) are acceptable aliases for 0 and 1  */
+147                   /* respectively.                                          */
+148        ,_REQ=0    /* Value required? 0=No, 1=Yes.                           */
+149        ,_WORDS=0  /* Multiple values allowed? 0=No ,1=Yes                   */
+150        ,_CASE=U   /* Convert case of parameter value & _val? U=upper,       */
+151                   /* L=lower,N=no conversion.                               */
+152        ,_MSG=     /* When specified, set parmerr to 1 and writes _msg as the*/
+153                   /* last error message.                                    */
+154        ,_VARCHK=0 /* 0=Assume that variable defined by _parm exists.        */
+155                   /* 1=Check for existence - issue global statement if not  */
+156                   /* defined (and _req=0).                                  */
+157        ,_DEF=     /* Default parameter value when not assigned by calling   */
+158                   /* macro.                                                 */
+159        );
+160
+161        %local _word _n _vl _pl _ml _error _parm_mv;
+162        %global s_parmv s_msg;  /* in case not in global environment */
+163
+164        %*---------------------------------------------------------------------
+165        Initialize error flags, and valid (vl) flag.
+166        ----------------------------------------------------------------------;
+167        %if (&parmerr = ) %then %do;
+168           %let parmerr = 0;
+169           %let s_msg = ;
+170        %end;
+171        %let _error = 0;
+172
+173        %*---------------------------------------------------------------------
+174        Support undefined values of the _PARM macro variable.
+175        ----------------------------------------------------------------------;
+176        %if (&_varchk) %then %do;
+177           %let _parm_mv = macro variable;
+178           %if ^%symexist(&_parm) %then %do;
+179              %if (&_req) %then
+180                 %local &_parm
+181              ;
+182              %else
+183                 %global &_parm
+184              ; ;
+185           %end;
+186        %end;
+187        %else %let _parm_mv = parameter;
+188
+189        %*---------------------------------------------------------------------
+190        Get lengths of _val, _msg, and _parm to use as numeric switches.
+191        ----------------------------------------------------------------------;
+192        %let _vl = %length(&_val);
+193        %let _ml = %length(&_msg);
+194        %if %length(&&&_parm) %then
+195           %let _pl = %length(%qsysfunc(trim(&&&_parm)));
+196        %else %if %length(&_def) %then %do;
+197           %let _pl = %length(&_def);
+198           %let &&_parm = &_def;
+199        %end;
+200        %else %let _pl = 0;
+201
+202        %*---------------------------------------------------------------------
+203        When _MSG is not specified, change case of the parameter and valid
+204        values conditional on the value of the _CASE parameter.
+205        ----------------------------------------------------------------------;
+206        %if ^(&_ml) %then %do;
+207           %let _parm = %upcase(&_parm);
+208           %let _case = %upcase(&_case);
+209
+210           %if (&_case = U) %then %do;
+211              %let &_parm = %qupcase(&&&_parm);
+212              %let _val = %qupcase(&_val);
+213           %end;
+214           %else %if (&_case = L) %then %do;
+215              %if (&_pl) %then %let &_parm = %qsysfunc(lowcase(&&&_parm));
+216              %if (&_vl) %then %let _val = %qsysfunc(lowcase(&_val));
+217           %end;
+218           %else %let _val = %quote(&_val);
+219
+220        %*---------------------------------------------------------------------
+221        When _val=0 1, map supported aliases into 0 or 1.
+222        ----------------------------------------------------------------------;
+223           %if (&_val = 0 1) %then %do;
+224              %let _val=%quote(0 (or OFF NO N FALSE F) 1 (or ON YES Y TRUE T));
+225              %if %index(%str( OFF NO N FALSE F ),%str( &&&_parm )) %then
+226                 %let &_parm = 0;
+227              %else %if %index(%str( ON YES Y TRUE T ),%str( &&&_parm )) %then
+228                 %let &_parm = 1;
+229           %end;
+230        %end;
+231
+232        %*---------------------------------------------------------------------
+233        Bail out when no parameter validation is requested
+234        ----------------------------------------------------------------------;
+235        %if (&s_parmv = 0) %then %goto quit;
+236
+237        %*---------------------------------------------------------------------
+238        Error processing - parameter value not null
+239
+240        Error 1: Invalid value - not a positive integer
+241        Error 2: Invalid value - not in valid list
+242        Error 3: Single value only
+243        Error 4: Value required.
+244        Error 5: _MSG specified
+245        ----------------------------------------------------------------------;
+246        %if (&_ml) %then %let _error = 5;
+247
+248        %*---------------------------------------------------------------------
+249        Macro variable specified by _PARM is not null.
+250        ----------------------------------------------------------------------;
+251        %else %if (&_pl) %then %do;
+252
+253        %*---------------------------------------------------------------------
+254        Loop through possible list of words in the _PARM macro variable.
+255        -----------------------------------------------------------------------;
+256           %if ((&_vl) | ^(&_words)) %then %do;
+257              %let _n = 1;
+258              %let _word = %qscan(&&&_parm,1,%str( ));
+259        %*---------------------------------------------------------------------
+260        Check against valid list for each word in macro parameter
+261        ----------------------------------------------------------------------;
+262              %do %while (%length(&_word));
+263
+264        %*---------------------------------------------------------------------
+265        Positive integer check.
+266        ----------------------------------------------------------------------;
+267                 %if (&_val = POSITIVE) %then %do;
+268                    %if %sysfunc(verify(&_word,0123456789)) %then
+269                       %let _error = 1;
+270                    %else %if ^(&_word) %then %let _error = 1;
+271                 %end;
+272
+273        %*---------------------------------------------------------------------
+274        Non-negative integer check.
+275        ----------------------------------------------------------------------;
+276                 %else %if (&_val = NONNEGATIVE) %then %do;
+277                    %if %sysfunc(verify(&_word,0123456789)) %then
+278                       %let _error = 1;
+279                 %end;
+280
+281        %*---------------------------------------------------------------------
+282        Check against valid list. Note blank padding.
+283        ----------------------------------------------------------------------;
+284                 %else %if (&_vl) %then %do;
+285                    %if ^%index(%str( &_val ),%str( &_word )) %then
+286                       %let _error = 2;
+287                 %end;
+288
+289        %*---------------------------------------------------------------------
+290        Get next word from parameter value
+291        -----------------------------------------------------------------------;
+292                 %let _n = %eval(&_n + 1);
+293                 %let _word = %qscan(&&&_parm,&_n,%str( ));
+294              %end; %* for each word in parameter value;
+295
+296        %*---------------------------------------------------------------------
+297        Check for multiple _words. Set error flag if not allowed.
+298        ----------------------------------------------------------------------;
+299              %if (&_n ^= 2) & ^(&_words) %then %let _error = 3;
+300
+301           %end; %* valid not null ;
+302
+303        %end; %* parameter value not null ;
+304
+305        %*---------------------------------------------------------------------
+306        Error processing - Parameter value null
+307
+308        Error 4: Value required.
+309        ----------------------------------------------------------------------;
+310        %else %if (&_req) %then %let _error = 4;
+311
+312        %*---------------------------------------------------------------------
+313        Write error messages
+314        ----------------------------------------------------------------------;
+315        %if (&_error) %then %do;
+316           %let parmerr = 1;
+317           %put %str( );
+318           %put ERROR: Macro %upcase(&macro) user error.;
+319
+320           %if (&_error = 1) %then %do;
+321              %put ERROR: &&&_parm is not a valid value for the &_parm &_parm_mv..;
+322              %put ERROR: Only positive integers are allowed.;
+323              %let _vl = 0;
+324           %end;
+325
+326           %else %if (&_error = 2) %then
+327              %put ERROR: &&&_parm is not a valid value for the &_parm &_parm_mv..;
+328
+329           %else %if (&_error = 3) %then %do;
+330              %put ERROR: &&&_parm is not a valid value for the &_parm &_parm_mv..;
+331              %put ERROR: The &_parm &_parm_mv may not have multiple values.;
+332           %end;
+333
+334           %else %if (&_error = 4) %then
+335              %put ERROR: A value for the &_parm &_parm_mv is required.;
+336
+337           %else %if (&_error = 5) %then %do;
+338              %if (&_parm ^= ) %then
+339              %put ERROR: &&&_parm is not a valid value for the &_parm &_parm_mv..;
+340              %put ERROR: &_msg..;
+341           %end;
+342
+343           %if (&_vl) %then
+344              %put ERROR: Allowable values are: &_val..;
+345
+346           %if %length(&_msg) %then %let s_msg = &_msg;
+347           %else %let s_msg = Problem with %upcase(&macro) parameter values - see LOG for details.;
+348
+349        %end; %* errors ;
+350
+351        %quit:
+352
+353        %*---------------------------------------------------------------------
+354        Unquote the the parameter value, unless it contains an ampersand or
+355        percent sign.
+356        ----------------------------------------------------------------------;
+357        %if ^%sysfunc(indexc(&&&_parm,%str(&%%))) %then
+358           %let &_parm = %unquote(&&&_parm);
+359
+360        %mend;
+361
+362        /******* END OF FILE *******//*=====================================================================
+363        Program Name            : loop.sas
+364        Purpose                 : A "wrapper" macro to execute code over a
+365                                  list of items
+366        SAS Version             : SAS 8.2
+367        Input Data              : N/A
+368        Output Data             : N/A
+369
+370        Macros Called           : parmv
+371
+372        Originally Written by   : Scott Bass
+373        Date                    : 24APR2006
+374        Program Version #       : 1.0
+375
+376        =======================================================================
+377
+378        Scott Bass (sas_l_739@yahoo.com.au)
+379
+380        This code is licensed under the Unlicense license.
+381        For more information, please refer to http://unlicense.org/UNLICENSE.
+382
+383        This is free and unencumbered software released into the public domain.
+384
+385        Anyone is free to copy, modify, publish, use, compile, sell, or
+386        distribute this software, either in source code form or as a compiled
+387        binary, for any purpose, commercial or non-commercial, and by any
+388        means.
+389
+390        =======================================================================
+391
+392        Modification History    :
+393
+394        Programmer              : Scott Bass
+395        Date                    : 17JUL2006
+396        Change/reason           : Added DLM parameter
+397        Program Version #       : 1.1
+398
+399        Programmer              : Scott Bass
+400        Date                    : 24DEC2009
+401        Change/reason           : Made changes as suggested by Ian Whitlock,
+402                                  updated header with additional usage cases
+403        Program Version #       : 1.2
+404
+405        Programmer              : Scott Bass
+406        Date                    : 13MAY2011
+407        Change/reason           : Fixed nested macro scoping errors by explicitly
+408                                  declaring the iterator and word as local.
+409        Program Version #       : 1.3
+410
+411        =====================================================================*/
+412
+413        /*---------------------------------------------------------------------
+414        Usage:
+415
+416        %macro code;
+417           %put &word;
+418        %mend;
+419        %loop(Hello World);
+420
+421        =======================================================================
+422
+423        %let str = Hello,World;
+424        %loop(%bquote(&str),dlm=%bquote(,));
+425
+426        =======================================================================
+427
+428        %macro code();
+429           %put &word;
+430        %mend;
+431        %loop(Hello World,mname=code());
+432
+433        =======================================================================
+434
+435        %macro mymacro;
+436           proc print data=&word;
+437           run;
+438        %mend;
+439
+440        proc datasets kill nowarn nolist;
+441        quit;
+442
+443        data one;x=1;run;
+444        data two;y=2;run;
+445
+446        proc sql noprint;
+447           select memname into :list separated by '|'
+448              from dictionary.tables
+449              where libname = "WORK" and memtype = "DATA"
+450           ;
+451        quit;
+452        %loop(&list,dlm=|,mname=mymacro);
+453
+454        =======================================================================
+455
+456        Calling a macro with parameters:
+457
+458        %macro mymacro(parm=&word);
+459           %put &parm;
+460        %mend;
+461        %loop(hello world,mname=mymacro);    * this causes a tokenization error ;
+462        %loop(hello world,mname=mymacro());  * no error ;
+463        %mymacro(parm=hi);
+464
+465        Note that the parm is the literal text '&word' (without quotes of course).
+466        See additional details in Nested calls of %loop use case below.
+467
+468        =======================================================================
+469
+470        Nested calls of %loop:
+471
+472        %macro outer;
+473           %put &sysmacroname &__iter__ &word;
+474           %loop(INNER_1 INNER_2 INNER_3,mname=inner)
+475        %mend;
+476
+477        %let iter_global=;
+478
+479        %macro inner;
+480           %local iter_local;
+481           %global iter_global;
+482
+483           %if (&iter_local  eq ) %then %let iter_local=1;
+484           %if (&iter_global eq ) %then %let iter_global=1;
+485
+486           %let iter_local=%eval(&iter_local + (&__iter__ * 5));  %* not retained across outer loops ;
+487           %let iter_global=%eval((&iter_global*2)+(&__iter__));  %* retained across outer loops since it is global ;
+488
+489           %put &sysmacroname &__iter__ &word iter_local=&iter_local iter_global=&iter_global;
+490           %* let __iter__=999;  %* if uncommented, this would cause a logic error ;
+491        %mend;
+492
+493        %loop(OUTER_A OUTER_B OUTER_C OUTER_D OUTER_E,mname=outer)
+494
+495        Do NOT reset __iter__ in any inner macro or it will affect the outer macro.
+496        You can *REFERENCE* &__iter__, but do not *CHANGE* its value.
+497        If you need to make logic decisions, copy &__iter__ to a local inner variable.
+498
+499        Also, do NOT use %yourmacro(parameter=&word) syntax in nested calls to
+500        %loop.  For example, this will not work:
+501
+502        options mlogic;
+503
+504        %macro level1(firstvar=&word);
+505           %put firstvar in Level1:  &firstvar;
+506           %loop(Variable2, mname=level2())
+507        %mend level1;
+508
+509        %macro level2(secondvar=&word);
+510           %put secondvar in level2: &secondvar;
+511           %put INCORRECT: firstvar in Level2: &firstvar;
+512        %mend level2;
+513
+514        %loop(Variable1, mname=level1())
+515
+516        In level1, firstvar is actually assigned the literal text '&word'
+517        (without quotes of course). Inside the level1 macro, this text then
+518        resolves to the value of &word AT THAT TIME. Once the level2 macro
+519        executes, it changes the value of &word, which then changes further
+520        references to &firstvar.
+521
+522        Instead, assign firstvar and secondvar to the value of &word INSIDE
+523        each macro, as described for __iter__ above.
+524
+525        Closely review the mlogic output above for more details.
+526
+527        Instead, code this as follows:
+528
+529        options nomlogic;
+530
+531        %macro level1;
+532           %local firstvar;
+533           %let firstvar=&word;
+534           %put &sysmacroname: firstvar in Level1:  &firstvar;
+535           %loop(Variable4 Variable5, mname=level2)
+536        %mend level1;
+537
+538        %macro level2;
+539           %local secondvar;
+540           %let secondvar=&word;
+541           %put &sysmacroname: secondvar in level2: &secondvar;
+542           %put &sysmacroname: CORRECT: firstvar in Level2: &firstvar;
+543        %mend level2;
+544
+545        %loop(Variable1 Variable2 Variable3, mname=level1)
+546
+547        -----------------------------------------------------------------------
+548        Notes:
+549
+550        The nested macro "%code" must be created at run time before calling
+551        this macro.
+552
+553        Use the macro variable "&word" within your %code macro for each token
+554        (word) in the input list.
+555
+556        If your macro has any parameters (named or keyword) (even an empty
+557        list), then specify the macro name with empty parentheses for the mname
+558        parameter or tokenization errors will occur during macro execution. For
+559        example, %loop(hello world,mname=mymacro());.  See examples in the
+560        Usage section above.
+561
+562        If your input list has embedded blanks, specify a different dlm value.
+563
+564        Do not use the prefix __ (two underscores) for any macro variables in
+565        the child macro.  This prefix is reserved for any macro variables in
+566        this looping macro.
+567
+568        To "carry forward" the value of the iterator across loops, assign it
+569        (&__iter__) to a global macro variable in an inner macro.
+570
+571        ---------------------------------------------------------------------*/
+572
+573        %macro loop
+574        /*---------------------------------------------------------------------
+575        Invoke the nested macro "%code" over a list of space separated
+576        list of items.
+577        ---------------------------------------------------------------------*/
+578        (__LIST__      /* Space or character separated list of items (REQ)   */
+579        ,DLM=%str( )   /* Delimiter character (REQ).  Default is a space.    */
+580        ,MNAME=code    /* Macro name (Optional).  Default is "%code"         */
+581        );
+582
+583        %local macro parmerr __iter__ word;
+584        %let macro = &sysmacroname;
+585
+586        %* check input parameters ;
+587        %parmv(MNAME,        _req=1,_words=0,_case=N)
+588
+589        %if (&parmerr) %then %goto quit;
+590
+591        %* the iterator MUST be unique between macro invocations ;
+592        %* if not, nested invocations of this macro cause looping problems ;
+593        %* unfortunately, SAS macro does not support truly private variable scoping ;
+594
+595        %let __iter__ = 1;
+596        %let word = %qscan(%superq(__list__),&__iter__,%superq(dlm));
+597        %do %while (%superq(word) ne %str());
+598          %let word=%unquote(&word);
+599        %&mname  /* do not indent macro call */
+600           %let __iter__ = %eval(&__iter__+1);
+601           %let word = %qscan(%superq(__list__),&__iter__,%superq(dlm));
+602        %end;
+603
+604        %quit:
+605        %* if (&parmerr) %then %abort;
+606
+607        %mend;
+608
+609        /******* END OF FILE *******/
+610        /*====================================================================
+611        Program Name            : seplist.sas
+612        Purpose                 : Emit a list of words separated by a delimiter.
+613        SAS Version             : Unknown
+614        Input Data              : N/A
+615        Output Data             : N/A
+616
+617        Macros Called           : None
+618
+619        Originally Written by   : Richard Devenezia
+620        Date                    : 02SEP1999
+621        Program Version #       : 1.0
+622
+623        ======================================================================
+624
+625        Scott Bass (sas_l_739@yahoo.com.au)
+626
+627        This code is licensed under the Unlicense license.
+628        For more information, please refer to http://unlicense.org/UNLICENSE.
+629
+630        This is free and unencumbered software released into the public domain.
+631
+632        Anyone is free to copy, modify, publish, use, compile, sell, or
+633        distribute this software, either in source code form or as a compiled
+634        binary, for any purpose, commercial or non-commercial, and by any
+635        means.
+636
+637        Based on original work by Richard Devenezia.
+638        http://www.devenezia.com/downloads/sas/macros/index.php?m=seplist
+639        Used with permission.
+640
+641        =======================================================================
+642
+643        Modification History    :
+644
+645        Programmer              : Scott Bass
+646        Date                    : 24APR2006
+647        Change/reason           : Copied from
+648                                  http://www.devenezia.com/downloads/sas/macros/index.php?m=seplist
+649        Program Version #       : 1.1
+650
+651        Programmer              : Scott Bass
+652        Date                    : 07OCT2011
+653        Change/reason           : Added %unquote(&prefix) and %unquote(&suffix)
+654                                  to allow for incremented prefix or suffix
+655        Program Version #       : 1.2
+656
+657        ====================================================================*/
+658
+659        /*---------------------------------------------------------------------
+660        Usage:
+661
+662        %put %seplist(Hello World);
+663        * Returns Hello,World ;
+664
+665        %put %seplist(Hello World,nest=QQ);
+666        * Returns "Hello","World" ;
+667
+668        %put %seplist(Hello   ^   World   ,nest=Q,indlm=^,trim=N);
+669        * Returns 'Hello   ','   World' ;
+670
+671        %put %seplist(Hello   ^   World   ,nest=Q,indlm=^,trim=Y);
+672        * Returns 'Hello','World' ;
+673
+674        %put %seplist(Hello   ^   World   ,nest=QQ,indlm=^,dlm=~,trim=Y);
+675        * Returns "Hello"~"World" ;
+676
+677        %put %seplist(A B C,prefix=PREFIX_,suffix=_suffix);
+678        * Returns PREFIX_A_suffix,PREFIX_B_suffix,PREFIX_C_suffix ;
+679
+680        %put %seplist(A B C,prefix=%str(%"PREFIX_),suffix=%str(_suffix%"));
+681        * Returns "PREFIX_A_suffix","PREFIX_B_suffix","PREFIX_C_suffix" ;
+682
+683        %put %seplist(A B C,prefix=%nrstr(name&n=));
+684        * Returns name1=A,name2=B,name3=C ;
+685
+686        %put %seplist(A B C,prefix=%nrstr(name&n=),suffix=%nrstr(_&n));
+687        * Returns name1=A_1,name2=B_2,name3=C_3 ;
+688
+689        -----------------------------------------------------------------------
+690        Notes:
+691
+692        The NEST parameter is just a shortcut to set specifix
+693        PREFIX and SUFFIX settings.  So, if the NEST parameter is specified,
+694        it overrides the PREFIX and SUFFIX parameters.
+695
+696        If you want both PREFIX/SUFFIX and NESTing, do not specify NEST,
+697        and "manually" specify the PREFIX and SUFFIX parameters.
+698
+699        ---------------------------------------------------------------------*/
+700
+701        %macro seplist
+702        /*---------------------------------------------------------------------
+703        Emit a list of words separated by a delimiter
+704        ---------------------------------------------------------------------*/
+705        (ITEMS
+706        ,INDLM=%str( )
+707        ,DLM=%str(,)
+708        ,PREFIX=
+709        ,NEST=
+710        ,SUFFIX=
+711        ,TRIM=Y
+712        );
+713
+714        /*---------------------------------------------------------------------
+715        Usage:
+716
+717        -----------------------------------------------------------------------
+718        Notes:
+719
+720        %* Richard A. DeVenezia - 990902;
+721        %*
+722        %* emit a list of words separated by a delimiter
+723        %*
+724        %* items  - list of items, separated by indlm
+725        %* indlm  - string that delimits each item of items
+726        %*   dlm  - string that delimits list of items emitted
+727        %* prefix - string to place before each item
+728        %* nest   - Q (single quote ''),
+729        %*          QQ (double quotes ""),
+730        %*          P (parenthesis ()),
+731        %*          C (curly braces {}),
+732        %*          B (brackets [])
+733        %* suffix - string to place after each item
+734        %*
+735        %* Note: nest is a convenience, and could be accomplished using
+736        %*       prefix and suffix
+737        %*;
+738
+739        ---------------------------------------------------------------------*/
+740
+741        %local macro parmerr emit nest prefix suffix item n;
+742        %let macro = &sysmacroname;
+743
+744        %* check input parameters ;
+745        %parmv(NEST,         _req=0,_words=0,_case=U,_val=Q QQ P C B)
+746        %parmv(TRIM,         _req=0,_words=0,_case=U,_val=0 1)
+747
+748        %if (&parmerr) %then %goto quit;
+749
+750        %let emit=;
+751
+752        %let nest = %upcase (&nest);
+753
+754        %if (&nest = Q) %then %do;
+755           %let prefix = &prefix.%str(%');
+756           %let suffix = %str(%')&suffix;
+757        %end;
+758        %else
+759        %if (&nest = QQ) %then %do;
+760           %let prefix = &prefix.%str(%");
+761           %let suffix = %str(%")&suffix;
+762        %end;
+763        %else
+764        %if (&nest = P) %then %do;
+765           %let prefix = &prefix.%str(%();
+766           %let suffix = %str(%))&suffix;
+767        %end;
+768        %else
+769        %if (&nest = C) %then %do;
+770           %let prefix = &prefix.%str({);
+771           %let suffix = %str(})&suffix;
+772        %end;
+773        %else
+774        %if (&nest = B) %then %do;
+775           %let prefix = &prefix.%str([);
+776           %let suffix = %str(])&suffix;
+777        %end;
+778
+779        %let n = 1;
+780        %let item = %qscan (&items, &n, %quote(&indlm));
+781
+782        %do %while (%superq(item) ne );
+783           %if (&trim) %then %let item=%qleft(%qtrim(&item));
+784
+785           %if (&n = 1) %then %do;
+786              %if (&nest eq ) %then
+787                 %let emit = %unquote(&prefix.)&item.%unquote(&suffix);
+788              %else
+789                 %let emit = &prefix.&item.&suffix;
+790           %end;
+791           %else %do;
+792              %if (&nest eq ) %then
+793                 %let emit = &emit.&dlm.%unquote(&prefix.)&item.%unquote(&suffix);
+794              %else
+795                 %let emit = &emit.&dlm.&prefix.&item.&suffix;
+796           %end;
+797
+798           %let n = %eval (&n+1);
+799           %let item = %qscan (&items, &n, %quote(&indlm));
+800        %end;
+801
+802        %unquote(&emit)
+803
+804        %quit:
+805        %* if (&parmerr) %then %abort;
+806
+807        %mend;
+808
+809        /******* END OF FILE *******/
+810        /*====================================================================
+811        Program Name            : hash_define.sas
+812        Purpose                 : Defines a hash object for later lookup.
+813        SAS Version             : SAS 9.1.3
+814        Input Data              : SAS input dataset
+815        Output Data             : None
+816
+817        Macros Called           : parmv, seplist
+818
+819        Originally Written by   : Scott Bass
+820        Date                    : 12MAY2010
+821        Program Version #       : 1.0
+822
+823        ======================================================================
+824
+825        Scott Bass (sas_l_739@yahoo.com.au)
+826
+827        This code is licensed under the Unlicense license.
+828        For more information, please refer to http://unlicense.org/UNLICENSE.
+829
+830        This is free and unencumbered software released into the public domain.
+831
+832        Anyone is free to copy, modify, publish, use, compile, sell, or
+833        distribute this software, either in source code form or as a compiled
+834        binary, for any purpose, commercial or non-commercial, and by any
+835        means.
+836
+837        =======================================================================
+838
+839        Modification History    :
+840
+841        Programmer              : Scott Bass
+842        Date                    : 22JUL2011
+843        Change/reason           : Added support for dataset options for hash
+844                                  object since they are now supported in
+845                                  SAS 9.2
+846        Program Version #       : 1.1
+847
+848        Programmer              : Scott Bass
+849        Date                    : 15AUG2011
+850        Change/reason           : Added multidata option.
+851        Program Version #       : 1.2
+852
+853        Programmer              : Scott Bass
+854        Date                    : 04FEB2016
+855        Change/reason           : Added hashname option.
+856        Program Version #       : 1.3
+857
+858        Programmer              : Scott Bass
+859        Date                    : 30MAY2016
+860        Change/reason           : Added duplicate option.
+861        Program Version #       : 1.4
+862
+863        ====================================================================*/
+864
+865        /*--------------------------------------------------------------------
+866        Usage:
+867
+868        data source;
+869           length key1 key2 svar1 svar2 $1;
+870           input  key1 key2 svar1 svar2;
+871           datalines;
+872        E  F  1  2
+873        A  B  3  4
+874        C  D  5  6
+875        ;
+876        run;
+877
+878        data lookup;
+879           length key1 key2 lvar3 lvar4 dontwant $1;
+880           input  key1 key2 lvar3 lvar4 dontwant;
+881           datalines;
+882        C  D  7  8  X
+883        E  F  9  0  X
+884        ;
+885        run;
+886
+887        * "Standard" lookup ;
+888        data joined;
+889           * set PDV order (optional) ;
+890           if 0 then set source;
+891
+892           * initialize &_hashnum_ to zero then declare hash objects ;
+893           %let _hashnum_=0;
+894           %hash_define(data=lookup, keys=key1 key2, vars=lvar3);
+895           %hash_define(data=lookup, keys=key1,      vars=lvar4);  * multiple hashes can be declared ;
+896
+897           set source;
+898           %hash_lookup;
+899
+900           if _rc_h1 ne 0 then put "Lookup failed for hash #1 " key1= key2=;
+901           if _rc_h2 ne 0 then put "Lookup failed for hash #2 " key1= key2=;
+902           if sum(of _rc_h:) ne 0 then put "Some lookup failed, generic error processing";
+903
+904           if (_n_ = 3) then do;
+905              %hash_lookup(hashnum=2);
+906              put key1= key2= lvar4=;
+907           end;
+908
+909        *  drop _rc_h:;  * optional ;
+910        run;
+911
+912        proc print;
+913        run;
+914
+915        ======================================================================
+916
+917        * "Standard" lookup with renames ;
+918        data joined;
+919           * initialize &_hashnum_ to zero then declare hash objects ;
+920           %let _hashnum_=0;
+921           %hash_define(data=lookup, keys=key1 key2, vars=lvar3 lvar4, rename=key1=foo key2=bar lvar3=blah lvar4=blech);
+922
+923           set source (keep=key1 key2 rename=(key1=foo key2=bar));
+924           %hash_lookup;
+925        *  drop _rc_h:;  * optional ;
+926        run;
+927
+928        proc print;
+929        run;
+930
+931        ======================================================================
+932
+933        * Multidata lookup - better source/lookup example datasets ;
+934        data lookup;
+935          set
+936            sashelp.class
+937            sashelp.class
+938            sashelp.class
+939          ;
+940        run;
+941
+942        proc sort;
+943          by name;
+944        run;
+945
+946        * build dummy date ranges ;
+947        data lookup;
+948          set lookup;
+949          date=(_n_-1)*3;
+950          format date date7.;
+951        run;
+952
+953        * Multidata lookup with single %hash_lookup macro call ;
+954        data joined;
+955          * set PDV order (optional) ;
+956          if 0 then set lookup;
+957
+958          * initialize &_hashnum_ to zero then declare hash objects ;
+959          %let _hashnum_=0;
+960          %hash_define(data=lookup, keys=name, vars=_all_, multidata=Y)
+961
+962          set sashelp.class (keep=name);
+963          %hash_lookup(hashnum=1, lookup="01JAN60"d le date le "15JAN60"d, link=derive, return=Y)
+964
+965          * some dummy derivations for illustration only ;
+966          derive:
+967            height=height*1000;
+968            weight=age*1000;
+969            new=date;
+970            format new yymmddd.;
+971          return;
+972
+973        *  drop _rc_h:;  * optional ;
+974        run;
+975
+976        proc print;
+977        run;
+978
+979        ======================================================================
+980
+981        * Multidata lookup with multiple %hash_lookup macro calls ;
+982        * (for code generation illustration only - normally different lookup datasets would be used) ;
+983        data joined;
+984          * set PDV order (optional) ;
+985          if 0 then set lookup;
+986
+987          * initialize &_hashnum_ to zero then declare hash objects ;
+988          %let _hashnum_=0;
+989          %hash_define(data=lookup, keys=name, vars=_all_, multidata=Y)
+990          %hash_define(data=lookup, keys=name, vars=_all_, multidata=Y)
+991
+992          set sashelp.class (keep=name);
+993          %hash_lookup(hashnum=1, lookup="01JAN60"d le date le "15JAN60"d, link=derive, return=N)
+994          %hash_lookup(hashnum=2, lookup=age le 12,                        link=derive, return=Y)
+995
+996          * some dummy derivations for illustration only ;
+997          derive:
+998            height=height*1000;
+999            weight=age*1000;
+1000           new=date;
+1001           format new yymmddd.;
+1002         return;
+1003
+1004       *  drop _rc_h:;  * optional ;
+1005       run;
+1006
+1007       proc print;
+1008       run;
+1009
+1010       ======================================================================
+1011
+1012       * Hash names used instead of hash numbers ;
+1013       data joined;
+1014         * set PDV order (optional) ;
+1015         if 0 then set lookup;
+1016
+1017         %let _hashnum_=0;
+1018         %hash_define(hashname=foo, data=lookup, keys=name, vars=_all_)
+1019
+1020         * This next invocation does not specify an explicit name, ;
+1021         * so its name is the default name _h2 ;
+1022         %hash_define(              data=lookup, keys=name, vars=_all_)
+1023
+1024         %hash_define(hashname=_bar,data=lookup, keys=name, vars=_all_)
+1025
+1026         * At this point, &_hashname_=foo | _h2 | _bar ;
+1027
+1028         set sashelp.class (keep=name);
+1029
+1030         * even though a hash name was used, the default hash_lookup ;
+1031         * will process all hash objects ;
+1032         %hash_lookup;
+1033
+1034         * or you can process by number ;
+1035         %hash_lookup(hashnum=1)
+1036         %hash_lookup(hashnum=2)
+1037         %hash_lookup(hashnum=3)
+1038
+1039         * or you can process by name (in any order) ;
+1040         %hash_lookup(hashname=_bar)
+1041         %hash_lookup(hashname=foo)
+1042
+1043         if _rc_foo ne 0 then put "Lookup failed for hash foo " key1= key2=;
+1044         if _rc_bar ne 0 then put "Lookup failed for hash bar " key1= key2=;
+1045
+1046       *  drop _rc_:;  * optional ;
+1047       run;
+1048
+1049       ----------------------------------------------------------------------
+1050       Notes:
+1051
+1052       Set &_hashnum_ = 0 before calling this macro for the first time.
+1053       &_hashnum_ is incremented each time this macro is called.
+1054
+1055       (Technically you do not have to set _hashnum_ in the calling program,
+1056        but it will get created on the first %hash_define invocation,
+1057        and incremented each time %hash_define is called.
+1058        This would be a problem in a development environment like EG or DMS,
+1059        but would not be an issue in batch processing.
+1060        Do yourself a favor and just set _hashnum_=0 in the calling program.)
+1061
+1062       You do not need to explicitly set &_hashname_.
+1063       It is set to blank when &_hashnum_=1, and appended to each time
+1064       %hash_define is called.
+1065
+1066       Neither the source nor the lookup datasets need to be sorted.
+1067
+1068       Each time the find() command executes (%hash_lookup), the current
+1069       key values in the PDV are used to lookup the corresponding record in
+1070       the lookup dataset(s).  If found, the satellite variables are assigned
+1071       in the PDV.
+1072
+1073       The default hash object name is _h1, _h2, ..., _h<n>, where "n"
+1074       is the number of times %hash_define was called.
+1075
+1076       If the HASHNAME parameter is specified, that name is used for the
+1077       hash object, and for the return code set by %hash_lookup.
+1078
+1079       The default return code variable is _rc_h1, _rc_h2,..., _rc_n<n>.
+1080       If the HASHNAME parameter was specified in %hash_define, the
+1081       return code variable is named _rc_<hashname>.  If the hashname
+1082       contains a leading underscore, it is removed from the return
+1083       code variable.
+1084
+1085       For example, if the HASHNAME parameter = _myhash,
+1086       the generated code will be
+1087       _rc_myhash = _myhash.find(), instead of
+1088       _rc__myhash = _myhash.find().
+1089
+1090       The return code indicates whether the lookup was successful,
+1091       and is similar to IN= dataset option on a merge.
+1092
+1093       If the VARS parameter is not specified, then no additional variables
+1094       are joined with the master dataset.  Typically this is used when the
+1095       only thing you are interested in is the existence of the key variables
+1096       in the lookup dataset.  This is similar to a data step merge with no
+1097       additional variables other than the keys, and processing the IN=
+1098       dataset option.  Check the value _rc_h# = 0 for successful key lookup.
+1099
+1100       If the VARS parameter is set to _ALL_, then the ALL parameter is
+1101       specified in the hash object declaration, and ALL variables from the
+1102       lookup dataset are joined with the master dataset.
+1103
+1104       If the RENAME parameter is specified, it must be specified as
+1105       physical_name1=virtual_name1 physical_name2 = virtual_name2, etc.
+1106       Spaces are allowed between the equals sign and the oldname/newname
+1107       variable pairs.
+1108
+1109       If the RENAME parameter is specified, the KEYS and VARS parameters must
+1110       be specified from the perspective of the virtual names, i.e. the
+1111       renamed variables.
+1112
+1113       By default, the first key in the load dataset is added to the hash
+1114       object, and all other keys are ignored.
+1115       If REPLACE=R, then the last key in the load dataset is added to the hash object.
+1116       If REPLACE=E, then duplicate keys in the load dataset will generate an error.
+1117
+1118       If MULTIDATA=Y, then multiple values of the keys are permitted in the
+1119       lookup hash object.  Otherwise, only the first occurence of each key
+1120       value will be added to the lookup hash object.
+1121
+1122       If MULTIDATA=Y, you would usually pair this with a LOOKUP=<subsetting
+1123       criteria> %hash_lookup macro call.  See usage example above for details.
+1124
+1125       The hash lookup is a lookup/join, not a merge.  It does NOT merge the
+1126       additional observations from the lookup dataset. The resulting number
+1127       of observations will match the number of observations in the source
+1128       dataset.
+1129
+1130       --------------------------------------------------------------------*/
+1131
+1132       %macro hash_define
+1133       /*--------------------------------------------------------------------
+1134       Defines a hash object for later lookup
+1135       --------------------------------------------------------------------*/
+1136       (DATA=         /* Lookup dataset (Opt).                             */
+1137                      /* If specified, the lookup dataset loads the hash   */
+1138                      /* object.  If not specified, an empty hash object   */
+1139                      /* is created.                                       */
+1140       ,KEYS=         /* Lookup keys (REQ).                                */
+1141       ,VARS=         /* Lookup satellite variables (Opt).                 */
+1142                      /* Default is no additional variables from the lookup*/
+1143                      /* dataset.  Specify _ALL_ to return all variables   */
+1144                      /* from the lookup dataset.                          */
+1145       ,RENAME=       /* Rename lookup keys or satellite variables (Opt).  */
+1146                      /* If specified, then specify as oldname1=newname1   */
+1147                      /* oldname2=newname2 etc.                            */
+1148       ,WHERE=        /* Where clause to apply to the lookup dataset(Opt). */
+1149       ,KEEP=         /* Additional keep variables (Opt).                  */
+1150                      /* KEYS= and VARS= variables are automatically kept, */
+1151                      /* specify KEEP= if you have variables needed for a  */
+1152                      /* WHERE= clause that are neither key nor satellite  */
+1153                      /* variables.                                        */
+1154       ,ORDERED=N     /* Store lookup table in sorted order? (REQ).        */
+1155                      /* Valid values are N=none, A=ascending, D=descending*/
+1156                      /* (case insensitive).                               */
+1157                      /* Default=none.                                     */
+1158       ,MULTIDATA=N   /* Multiple key values allowed in the lookup hash    */
+1159                      /* object? (REQ).                                    */
+1160                      /* Default value is NO.  Valid values are:           */
+1161                      /* 0 1 OFF N NO F FALSE and ON Y YES T TRUE          */
+1162                      /* OFF N NO F FALSE and ON Y YES T TRUE              */
+1163                      /* (case insensitive) are acceptable aliases for     */
+1164                      /* 0 and 1 respectively.                             */
+1165       ,REPLACE=      /* Replace keys that have already been loaded into   */
+1166                      /* the hash object? (Opt).                           */
+1167                      /* Default value is <blank>, the first key is loaded */
+1168                      /* and all other keys are ignored.                   */
+1169                      /* If REPLACE=R | REPLACE, duplicate keys overwrite  */
+1170                      /* previous keys, i.e. the last key is loaded.       */
+1171                      /* If REPLACE=E | ERROR, duplicate keys will         */
+1172                      /* generate an error.                                */
+1173       ,HASHNAME=     /* Explicit hash object name (Opt.)                  */
+1174                      /* If not specified, the default name                */
+1175                      /* _h<hashnum> is used.                              */
+1176       );
+1177
+1178       %local macro parmerr keep rx hn;
+1179       %let macro = &sysmacroname;
+1180
+1181       %* check input parameters ;
+1182       %parmv(DATA,         _req=0,_words=0,_case=N)
+1183       %parmv(KEYS,         _req=1,_words=1,_case=N)
+1184       %parmv(VARS,         _req=0,_words=1,_case=N)
+1185       %parmv(RENAME,       _req=0,_words=1,_case=N)
+1186       %parmv(WHERE,        _req=0,_words=1,_case=N)
+1187       %parmv(KEEP,         _req=0,_words=1,_case=N)
+1188       %parmv(ORDERED,      _req=0,_words=0,_val=A D N)
+1189       %parmv(MULTIDATA,    _req=1,_words=0,_case=U,_val=0 1)
+1190       %parmv(REPLACE,      _req=0,_words=0,_case=U,_val=R REPLACE E ERROR)
+1191       %parmv(HASHNAME,     _req=0,_words=0,_case=N)
+1192
+1193       %if (&parmerr) %then %goto quit;
+1194
+1195       %* we need to transform the keys and vars variables expressed as ;
+1196       %* the physical variable names into the renamed variables ;
+1197       %* keys and vars must match the actual variable names ;
+1198       %if (%upcase(&vars) ne _ALL_) %then %let keep=&keys &vars &keep;
+1199
+1200       %* remove spaces around equals sign ;
+1201       %let rx=%sysfunc(prxparse(s/\s*=\s*/=/));
+1202       %let rename=%sysfunc(prxchange(&rx,-1,&rename));
+1203       %syscall prxfree(rx);
+1204
+1205       %* convert the keep variables to the physical names ;
+1206       %macro _convert_;
+1207         %let rx=%sysfunc(prxparse(s/%scan(&word,2,=)/%scan(&word,1,=)/i));
+1208         %let keep=%sysfunc(prxchange(&rx,-1,&keep));
+1209         %syscall prxfree(rx);
+1210       %mend;
+1211       %loop(%superq(rename),mname=_convert_)
+1212
+1213       %* declare _hashnum_ as a global variable for use in %hash_lookup macro ;
+1214       %if (^%symexist(_hashnum_)) %then %do;
+1215         %global _hashnum_;
+1216         %let _hashnum_=0;
+1217       %end;
+1218
+1219       %* declare _hashname_ as a global variable for use in %hash_lookup macro ;
+1220       %if (^%symexist(_hashname_)) %then %do;
+1221         %global _hashname_;
+1222         %let _hashname_= ;
+1223       %end;
+1224
+1225       %* increment _hashnum_ ;
+1226       %let _hashnum_ = %eval(&_hashnum_+1);
+1227
+1228       %* if this is the first iteration set _hashname_ to blank ;
+1229       %if (&_hashnum_ eq 1) %then %let _hashname_ = ;
+1230
+1231       %* if an explicit hash name was specified use it, ;
+1232       %* otherwise set the default hash name of _h<hashnum> ;
+1233       %if (&hashname eq ) %then
+1234          %let hn=_h&_hashnum_;
+1235       %else
+1236          %let hn=&hashname;
+1237
+1238       %* append the hashname to &_hashname_ with a pipe (|) delimiter ;
+1239       %if (&_hashnum_ gt 1) %then %let _hashname_ = &_hashname_ |;
+1240       %let _hashname_ = &_hashname_ &hn;
+1241
+1242       %* build dataset options ;
+1243       %local options;
+1244
+1245       %if (%superq(keep)%superq(rename)%superq(where) ne ) %then
+1246         %let options=%str(%();
+1247       %if (%superq(keep)    ne ) %then
+1248         %let options=%superq(options) keep=%superq(keep);
+1249       %if (%superq(rename)  ne ) %then
+1250         %let options=%superq(options) rename=(%superq(rename));
+1251       %if (%superq(where)   ne ) %then
+1252         %let options=%superq(options) where=(%superq(where));
+1253       %if (%superq(options) ne ) %then
+1254         %let options=%superq(options) %str(%));
+1255       %let options=%unquote(&options);
+1256
+1257       %* declare hash object(s) on first iteration of the datastep ;
+1258       if (_n_ = 1) then do;
+1259         %if (&data ne ) %then %do;
+1260         %* set the variable attributes, but do not read any records ;
+1261         if 0 then set &data &options;
+1262         %end;
+1263
+1264         %* declare the hash object ;
+1265         declare hash &hn (
+1266           %if (&data ne ) %then %do;
+1267           dataset: "&data &options" ,
+1268           %end;
+1269           hashexp: 16
+1270           , ordered: "&ordered"
+1271           %if (&replace eq R or &replace eq REPLACE) %then %do;
+1272           , duplicate: "R"
+1273           %end;
+1274           %else
+1275           %if (&replace eq E or &replace eq ERROR) %then %do;
+1276           , duplicate: "E"
+1277           %end;
+1278           %if (&multidata) %then %do;
+1279           , multidata: "Y"
+1280           %end;
+1281         );
+1282
+1283         %* define keys and satellite variables ;
+1284         &hn..defineKey(%seplist(&keys,nest=QQ));
+1285
+1286         %if (%upcase(&vars) eq _ALL_) %then %do;
+1287           &hn..defineData(ALL: "YES");
+1288         %end;
+1289         %else
+1290         %if (&vars ne ) %then %do;
+1291           &hn..defineData(%seplist(&vars,nest=QQ));
+1292         %end;
+1293
+1294         %* end hash declaration ;
+1295         &hn..defineDone();
+1296       end;
+1297
+1298       %* explicitly set hash variables to missing so they are not ;
+1299       %* retained across lookups if a lookup fails ;
+1300       %if (&vars ne ) %then %do;
+1301          call missing(of &vars);
+1302       %end;
+1303
+1304       %quit:
+1305
+1306       %mend;
+1307
+1308       /******* END OF FILE *******/
+1309       /*====================================================================
+1310       Program Name            : hash_lookup.sas
+1311       Purpose                 : Lookup satellite variables from a hash object.
+1312       SAS Version             : SAS 9.1.3
+1313       Input Data              : SAS input dataset loaded by %hash_define
+1314       Output Data             : None
+1315
+1316       Macros Called           : parmv
+1317
+1318       Originally Written by   : Scott Bass
+1319       Date                    : 12MAY2010
+1320       Program Version #       : 1.0
+1321
+1322       ======================================================================
+1323
+1324       Scott Bass (sas_l_739@yahoo.com.au)
+1325
+1326       This code is licensed under the Unlicense license.
+1327       For more information, please refer to http://unlicense.org/UNLICENSE.
+1328
+1329       This is free and unencumbered software released into the public domain.
+1330
+1331       Anyone is free to copy, modify, publish, use, compile, sell, or
+1332       distribute this software, either in source code form or as a compiled
+1333       binary, for any purpose, commercial or non-commercial, and by any
+1334       means.
+1335
+1336       =======================================================================
+1337
+1338       Modification History    :
+1339
+1340       Programmer              : Scott Bass
+1341       Date                    : 20JAN2012
+1342       Change/reason           : Commented out error checking on hashnum parameter
+1343       Program Version #       : 1.1
+1344
+1345       Programmer              : Scott Bass
+1346       Date                    : 04FEB2016
+1347       Change/reason           : Added hashname option.
+1348       Program Version #       : 1.3
+1349
+1350       +===================================================================*/
+1351
+1352       /*--------------------------------------------------------------------
+1353       Usage:
+1354
+1355       See Usage in %hash_define macro header.
+1356
+1357       However, a multidata lookup deserves a special example.
+1358       Note that this example illustrates the *concepts* of the macro code,
+1359       not the macro code itself.
+1360
+1361       * Multidata lookup - better source/lookup example datasets ;
+1362       data lookup;
+1363         set
+1364           sashelp.class
+1365           sashelp.class
+1366           sashelp.class
+1367         ;
+1368       run;
+1369
+1370       proc sort;
+1371         by name;
+1372       run;
+1373
+1374       * build dummy date ranges ;
+1375       data lookup;
+1376         set lookup;
+1377         date=(_n_-1)*3;
+1378         format date date7.;
+1379       run;
+1380
+1381       * it is useful walking this through the debugger ;
+1382       * remove "/ debug" if you do not want the debugger ;
+1383       data joined / debug;
+1384         * set PDV variable attributes ;
+1385         if 0 then set lookup;
+1386
+1387         * create hash object ;
+1388         if _n_=1 then do;
+1389           declare hash _h1 (dataset: "lookup", multidata: "Y");
+1390           _h1.defineKey("name");
+1391           _h1.defineData(ALL: "Y");
+1392           _h1.defineDone();
+1393         end;
+1394         call missing(of _all_);
+1395
+1396         * the lookup key is the name,
+1397         * which has repeated values in the lookup dataset ;
+1398         set sashelp.class (keep=name);
+1399
+1400         * find the first instance of the key ;
+1401         _rc_h1=_h1.find();
+1402
+1403         * find the remaining instances of the keys, ;
+1404         * then apply further subsetting logic via the if statement ;
+1405         * link out of the loop to derive all downstream variables ;
+1406         * based on the lookup results. ;
+1407         * we need an explicit output statement to only output the records ;
+1408         * which match the subsetting criteria. ;
+1409         do while (_rc_h1=0);
+1410           if ("01JAN60"d le date le "15JAN60"d) then do;
+1411             link derive;
+1412             output;
+1413           end;
+1414           _rc_h1=_h1.find_next();
+1415         end;
+1416
+1417         * return;
+1418
+1419         * if doing several multidata lookups, only the last lookup should include the return statement ;
+1420         * normally this would be done with different lookup hash objects ;
+1421
+1422         * need to do another find since at this point _rc_h1 ne 0 ;
+1423         _rc_h1=_h1.find();
+1424
+1425         do while (_rc_h1=0);
+1426           if (age le 12) then do;
+1427             link derive;
+1428             output;
+1429           end;
+1430           _rc_h1=_h1.find_next();
+1431         end;
+1432
+1433         return;
+1434
+1435         derive:
+1436           height=height*1000;
+1437           weight=age*1000;
+1438           new=date;
+1439           format new yymmddd.;
+1440         return;
+1441       run;
+1442
+1443       proc print;
+1444       run;
+1445
+1446       ----------------------------------------------------------------------
+1447       Notes:
+1448
+1449       Use %hash_define to load the lookup dataset(s).  This sets the
+1450       _hashnum_ macro variable used in this macro.
+1451
+1452       The return code from the find() command is returned in data step
+1453       variables _rc_h1 - _rc_h<n>, where "n" matches the number of times
+1454       %hash_define was called.  No error checking is done on the return
+1455       code from within this macro, but error checking could be done in
+1456       the calling code.
+1457
+1458       Alternatively, if the hashname parameter was used, the return code
+1459       from the find() command is returned as _rc_<hashname>, eg.
+1460       _rc_foo, _rc_bar, _rc_myhash, etc.
+1461
+1462       If the hashname has a leading underscore, only one underscore is used
+1463       in the return code.  In other words:
+1464          If the hashname is myhash, the hash object is myhash.find(),
+1465             and the return code is _rc_myhash.
+1466          If the hashname is _myhash, the hash object is _myhash.find(),
+1467             and the return code is _rc_myhash, NOT _rc__myhash.
+1468
+1469       By default a lookup will be done across all hash objects defined by the
+1470       %hash_define macro.  Use either the hashnum= or hashname= option
+1471       to limit the lookup to a single hash object.
+1472
+1473       If the LOOKUP parameter is specified:
+1474
+1475         It must be syntactically correct subsetting criteria using if
+1476         statement syntax which is used to further subset additional items
+1477         which match the lookup key.
+1478
+1479         You would normally also specify the HASHNUM or HASHNAME parameter,
+1480         unless the logic criteria for all lookups was identical
+1481         (highly unlikely).
+1482
+1483         The HASHNUM associated with a LOOKUP parameter lookup must be
+1484         associated with a MULTIDATA %hash_define statement.  Otherwise, you
+1485         will get a runtime error when the find_next() method is executed
+1486         against a non-multidata hash object.
+1487
+1488         The LOOKUP= %hash_lookup macro call should be the LAST lookup
+1489         specified, since by default it also adds the return statement to the
+1490         generated code.
+1491
+1492         If several multidata lookups are conducted in the same data step, only
+1493         the final multidata %hash_lookup invocation should issue the return
+1494         statement (RETURN=Y).
+1495
+1496         If there are downstream derived variables that rely on the values
+1497         returned from the lookups, then you should also specify the LINK
+1498         parameter, which should be a data step label marking the start of your
+1499         derived variables.
+1500
+1501       --------------------------------------------------------------------*/
+1502
+1503       %macro hash_lookup
+1504       /*--------------------------------------------------------------------
+1505       Lookup satellite variables from a hash object
+1506       --------------------------------------------------------------------*/
+1507       (HASHNUM=      /* Limit lookup to a specific hash by number (Opt).  */
+1508       ,HASHNAME=     /* Limit lookup to a specific hash by name (Opt).    */
+1509       ,LOOKUP=       /* Perform a multidata item lookup? (Opt).           */
+1510                      /* If specified, then this criteria is used to       */
+1511                      /* perform addtional multidata item lookups          */
+1512                      /* and filter the results.                           */
+1513       ,LINK=         /* Link to additional variable derivations? (Opt).   */
+1514                      /* If specified, it must be a data step link label   */
+1515                      /* defined outside this macro that marks the start   */
+1516                      /* of the additional variable derivations.           */
+1517       ,RETURN=N      /* Issue a return statement? (REQ).                  */
+1518                      /* Default value is NO.  Valid values are:           */
+1519                      /* 0 1 OFF N NO F FALSE and ON Y YES T TRUE          */
+1520                      /* OFF N NO F FALSE and ON Y YES T TRUE              */
+1521                      /* (case insensitive) are acceptable aliases for     */
+1522                      /* 0 and 1 respectively.                             */
+1523       );
+1524
+1525       %local macro parmerr _num_;
+1526       %let macro = &sysmacroname;
+1527
+1528       %* check input parameters ;
+1529       %if (not %symexist(_hashnum_)) %then
+1530       %parmv(_msg=%nrstr(The _hashnum_ global macro variable does not exist.  %hash_define must be called before calling this macro))
+1531
+1532       %if (&hashname ne ) %then
+1533       %if (%sysfunc(findw(&_hashname_,&hashname,|,IRST)) eq 0) %then
+1534       %parmv(_msg=%nrstr(The &hashname is not in the &_hashname_ list.  Please review the %hash_define invocations.))
+1535
+1536       %parmv(HASHNUM,      _req=0,_words=0,_val=POSITIVE)
+1537       %parmv(HASHNAME,     _req=0,_words=0,_case=N);
+1538       %parmv(LOOKUP,       _req=0,_words=1,_case=N)
+1539       %parmv(LINK,         _req=0,_words=0,_case=N)
+1540       %parmv(RETURN,       _req=1,_words=0,_case=U,_val=0 1)
+1541
+1542       /*
+1543       %if (&hashnum ne ) %then
+1544       %if (&hashnum gt &_hashnum_) %then
+1545       %parmv(_msg=The hashnum parameter is invalid);
+1546       */
+1547
+1548       %if (&parmerr) %then %goto quit;
+1549
+1550       %* define utility macro to perform multidata lookups ;
+1551       %* since we are ONLY outputting when we have found a record, ;
+1552       %* we do not need to set the satellite variables to missing. ;
+1553       %* we know they must have been set when the lookup was successful. ;
+1554       %macro multidata_lookup(criteria);
+1555         %* the initial lookup was successful ;
+1556         do while (_rc&hn=0);
+1557           if (&criteria) then do;
+1558             %if (&link ne ) %then %do;
+1559             link &link;
+1560             %end;
+1561             output;
+1562           end;
+1563           _rc&hn=&hn..find_next();
+1564         end;
+1565       %mend;
+1566
+1567       %* perform lookup for each lookup table ;
+1568       %if (&hashname ne ) %then %do;
+1569         %let hn = &hashname;
+1570         %let rc = _rc;
+1571         %if (%substr(&hn,1,1) eq _) %then
+1572           %let rc=&rc.&hn;
+1573         %else
+1574           %let rc=&rc._&hn;
+1575         &rc = &hn..find();
+1576
+1577         %if (%superq(lookup) ne ) %then %do;
+1578           %multidata_lookup(&lookup)
+1579         %end;
+1580       %end;
+1581       %else
+1582       %if (&hashnum ne ) %then %do;
+1583         %let hn = %scan(&_hashname_,&hashnum,|);
+1584         %let rc = _rc;
+1585         %if (%substr(&hn,1,1) eq _) %then
+1586           %let rc=&rc.&hn;
+1587         %else
+1588           %let rc=&rc._&hn;
+1589         &rc = &hn..find();
+1590
+1591         %if (%superq(lookup) ne ) %then %do;
+1592           %multidata_lookup(&lookup)
+1593         %end;
+1594       %end;
+1595       %else
+1596       %do _num_=1 %to &_hashnum_;
+1597         %let hn = %scan(&_hashname_,&_num_,|);
+1598         %let rc = _rc;
+1599         %if (%substr(&hn,1,1) eq _) %then
+1600           %let rc=&rc.&hn;
+1601         %else
+1602           %let rc=&rc._&hn;
+1603         &rc = &hn..find();
+1604
+1605         %if (%superq(lookup) ne ) %then %do;
+1606           %multidata_lookup(&lookup)
+1607         %end;
+1608       %end;
+1609
+1610       %if (&return) %then %do;
+1611         return;
+1612       %end;
+1613
+1614       %quit:
+1615
+1616       %mend;
+1617
+1618       /******* END OF FILE *******/
+1619       options ls=max;  * so the SAS log lines do not wrap ;
+NOTE: Option LS changed to 256.
+1620       options mprint;  * print macro generated code ;
+1621
+1622       * create source data ;
+1623       data source (index=(acct));
+1624         length acct parent $3 amount 8;
+1625         input acct parent amount;
+1626         datalines;
+1637       ;
+1638       run;
+NOTE: Simple index ACCT has been defined.
+NOTE: Index ACCT is kept as a definition; Jenner builds no index file for a Parquet data set.
+
+NOTE: The data set WORK.SOURCE has 10 observations and 3 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+1639
+1640       %macro code;
+1641       * option 1: index key lookup to derive top-level parent ;
+1642
+1643       * use recursion to get the top level parent ;
+1644       /* Note: This is my first version...I prefer the second approach
+1645       data option1;
+1646         set source;
+1647         temp=acct;
+1648         do while (1);
+1649           if missing(parent) then do;
+1650             parent=acct;
+1651             acct=temp;
+1652             leave;
+1653           end;
+1654           acct=parent;
+1655           set source (drop=amount) key=acct / unique;
+1656         end;
+1657         _error_=0;
+1658         drop temp;
+1659       run;
+1660       */
+1661
+1662       data option1;
+1663         set source;
+1664         _acct=acct;
+1665         _parent=parent;
+1666         do while (not missing(parent));
+1667           acct=parent;
+1668           set source (drop=amount) key=acct / unique;
+1669         end;
+1670         toplevel=acct;
+1671         acct=_acct;
+1672         parent=_parent;
+1673         _error_=0;
+1674         drop _:;
+1675       run;
+1676
+1677       proc summary data=option1 nway noprint;
+1678         class toplevel;
+1679         var amount;
+1680         output out=sum1 sum=;
+1681       run;
+1682
+1683       * option 2: but, even better is to derive the hierarchy ;
+1684       * there are many ways to do this, this is just one example ;
+1685       data option2;
+1686         set source;
+1687         length hier $200;  * buffer variable, could be 32K long max ;
+1688         _acct=acct;
+1689         _parent=parent;
+1690         do while (not missing(parent));
+1691           hier=catx("|",acct,hier);
+1692           acct=parent;
+1693           set source (drop=amount) key=acct / unique;
+1694         end;
+1695         hier=catx("|",acct,hier);
+1696         acct=_acct;
+1697         parent=_parent;
+1698         _error_=0;
+1699         drop _:;
+1700       run;
+1701
+1702       * I could "overallocate" an array below (create say 20 levels) and "clean up" (delete columns) later. ;
+1703       * Instead, process the dataset to get the max levels ;
+1704       %global max_hier;
+1705       %let max_hier=;
+1706       proc sql noprint;
+1707         select max(countw(hier,"|")) into :max_hier separated by " " from option2;
+1708       quit;
+1709       %put &=max_hier;
+1710
+1711       * create a dimension dataset for the accounts ;
+1712       * Note: Lev3 (the lowest level) is the same as the accts ;
+1713       data dim_acct;
+1714         length Lev1-Lev&max_hier $3;
+1715         set option2;
+1716         array lev{*} Lev:;
+1717         do i=1 to dim(lev);
+1718           lev{i}=scan(hier,i,"|");
+1719           if missing(lev{i}) then lev{i}=lev{i-1}; * mimic coalesce function here instead of the view ;
+1720         end;
+1721         keep Lev: acct;
+1722       run;
+1723
+1724       * create a view joining the dimension and fact table ;
+1725       * use proc contents for dynamic code generation ;
+1726       proc contents data=dim_acct out=contents (keep=name varnum where=(name like 'Lev%')) noprint;
+1727       run;
+1728
+1729       * the %seplist utility macro generates a separated list suitable for SQL ;
+1730       * for this join, we are using acct as the key ;
+1731       proc sql noprint;
+1732         select name into :levs separated by " " from contents order by varnum;
+1733         create view joined as
+1734           select
+1735             %seplist(&levs,prefix=d.),
+1736             f.acct,  /* this is redundant, I could drop this and just use the lowest level */
+1737             f.amount
+1738           from
+1739             dim_acct d
+1740           inner join
+1741             option2 f
+1742           on
+1743             d.acct=f.acct
+1744         ;
+1745       quit;
+1746
+1747       * now generate a summary for each level in the hierarchy ;
+1748       proc summary data=joined noprint;
+1749         class lev:;
+1750         var amount;
+1751         types (lev:) ();
+1752         output out=sum2 sum=;
+1753       run;
+1754       %mend;
+1755       %code;
+MPRINT(CODE):   * option 1: index key lookup to derive top-level parent ;
+MPRINT(CODE):   * use recursion to get the top level parent ;
+MPRINT(CODE):   data option1;
+MPRINT(CODE):   set source;
+MPRINT(CODE):   _acct=acct;
+MPRINT(CODE):   _parent=parent;
+MPRINT(CODE):   do while (not missing(parent));
+MPRINT(CODE):   acct=parent;
+MPRINT(CODE):   set source (drop=amount) key=acct / unique;
+MPRINT(CODE):   end;
+MPRINT(CODE):   toplevel=acct;
+MPRINT(CODE):   acct=_acct;
+MPRINT(CODE):   parent=_parent;
+MPRINT(CODE):   _error_=0;
+MPRINT(CODE):   drop _:;
+MPRINT(CODE):   run;
+
+NOTE: There were 10 observations read from the data set WORK.SOURCE.
+NOTE: The data set WORK.OPTION1 has 10 observations and 4 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+MPRINT(CODE):   proc summary data=option1 nway noprint;
+MPRINT(CODE):   class toplevel;
+MPRINT(CODE):   var amount;
+MPRINT(CODE):   output out=sum1 sum=;
+MPRINT(CODE):   run;
+NOTE: There were 10 observations read from the data set WORK.OPTION1.
+NOTE: The data set WORK.SUM1 has 2 observations and 4 variables.
+NOTE: PROCEDURE SUMMARY used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+MPRINT(CODE):   * option 2: but, even better is to derive the hierarchy ;
+MPRINT(CODE):   * there are many ways to do this, this is just one example ;
+MPRINT(CODE):   data option2;
+MPRINT(CODE):   set source;
+MPRINT(CODE):   length hier $200;
+MPRINT(CODE):   * buffer variable, could be 32K long max ;
+MPRINT(CODE):   _acct=acct;
+MPRINT(CODE):   _parent=parent;
+MPRINT(CODE):   do while (not missing(parent));
+MPRINT(CODE):   hier=catx("|",acct,hier);
+MPRINT(CODE):   acct=parent;
+MPRINT(CODE):   set source (drop=amount) key=acct / unique;
+MPRINT(CODE):   end;
+MPRINT(CODE):   hier=catx("|",acct,hier);
+MPRINT(CODE):   acct=_acct;
+MPRINT(CODE):   parent=_parent;
+MPRINT(CODE):   _error_=0;
+MPRINT(CODE):   drop _:;
+MPRINT(CODE):   run;
+
+NOTE: There were 10 observations read from the data set WORK.SOURCE.
+NOTE: The data set WORK.OPTION2 has 10 observations and 4 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+MPRINT(CODE):   * I could "overallocate" an array below (create say 20 levels) and "clean up" (delete columns) later. ;
+MPRINT(CODE):   * Instead, process the dataset to get the max levels ;
+MPRINT(CODE):   proc sql noprint;
+MPRINT(CODE):   select max(countw(hier,"|")) into :max_hier separated by " " from option2;
+MPRINT(CODE):   quit;
+NOTE: PROCEDURE SQL used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+MAX_HIER=3
+MPRINT(CODE):   * create a dimension dataset for the accounts ;
+MPRINT(CODE):   * Note: Lev3 (the lowest level) is the same as the accts ;
+MPRINT(CODE):   data dim_acct;
+MPRINT(CODE):   length Lev1-Lev3 $3;
+MPRINT(CODE):   set option2;
+MPRINT(CODE):   array lev{*} Lev:;
+MPRINT(CODE):   do i=1 to dim(lev);
+MPRINT(CODE):   lev{i}=scan(hier,i,"|");
+MPRINT(CODE):   if missing(lev{i}) then lev{i}=lev{i-1};
+MPRINT(CODE):   * mimic coalesce function here instead of the view ;
+MPRINT(CODE):   end;
+MPRINT(CODE):   keep Lev: acct;
+MPRINT(CODE):   run;
+
+NOTE: There were 10 observations read from the data set WORK.OPTION2.
+NOTE: The data set WORK.DIM_ACCT has 10 observations and 4 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+MPRINT(CODE):   * create a view joining the dimension and fact table ;
+MPRINT(CODE):   * use proc contents for dynamic code generation ;
+MPRINT(CODE):   proc contents data=dim_acct out=contents (keep=name varnum where=(name like 'Lev%')) noprint;
+MPRINT(CODE):   run;
+NOTE: The data set WORK.CONTENTS has 3 observations and 2 variables.
+NOTE: PROCEDURE CONTENTS used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+MPRINT(CODE):   proc sql noprint;
+MPRINT(CODE):   select name into :levs separated by " " from contents order by varnum;
+MPRINT(CODE):   * the
+MPRINT(CODE):   utility macro generates a separated list suitable for SQL ;
+MPRINT(CODE):   * for this join, we are using acct as the key ;
+MPRINT(CODE):   proc sql noprint;
+MPRINT(CODE):   /* jenner: continued step */ create view joined as select
+MPRINT(SEPLIST):   d.Lev1,d.Lev2,d.Lev3
+MPRINT(CODE):   , f.acct, f.amount from dim_acct d inner join option2 f on d.acct=f.acct ;
+MPRINT(CODE):   quit;
+NOTE: PROCEDURE SQL used (Total process time):
+      real time           0.11 seconds
+      cpu time            0.11 seconds
+      
+
+NOTE: View joined created.
+NOTE: PROCEDURE SQL used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+MPRINT(CODE):   * now generate a summary for each level in the hierarchy ;
+MPRINT(CODE):   proc summary data=joined noprint;
+MPRINT(CODE):   class lev:;
+MPRINT(CODE):   var amount;
+MPRINT(CODE):   types (lev:) ();
+MPRINT(CODE):   output out=sum2 sum=;
+MPRINT(CODE):   run;
+NOTE: There were 10 observations read from the data set WORK.JOINED.
+NOTE: The data set WORK.SUM2 has 19 observations and 6 variables.
+NOTE: PROCEDURE SUMMARY used (Total process time):
+      real time           0.02 seconds
+      cpu time            0.02 seconds
+      
+
+1756
+1757       * now, say new hierarchies are added ;
+1758       * these hierarchies do not have to be contiguous, ;
+1759       * they only need to be unique, and unambigously map ;
+1760       * to a parent acct ;
+1761       data source (index=(acct));
+1762         length acct parent $3 amount 8;
+1763         input acct parent amount;
+1764         datalines;
+1779       ;
+1780       run;
+NOTE: Simple index ACCT has been defined.
+NOTE: Index ACCT is kept as a definition; Jenner builds no index file for a Parquet data set.
+
+NOTE: The data set WORK.SOURCE has 14 observations and 3 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+1781
+1782       * just run the above code again, using this new source ;
+1783       * no code changes are required ;
+1784       %code;
+MPRINT(CODE):   * option 1: index key lookup to derive top-level parent ;
+MPRINT(CODE):   * use recursion to get the top level parent ;
+MPRINT(CODE):   data option1;
+MPRINT(CODE):   set source;
+MPRINT(CODE):   _acct=acct;
+MPRINT(CODE):   _parent=parent;
+MPRINT(CODE):   do while (not missing(parent));
+MPRINT(CODE):   acct=parent;
+MPRINT(CODE):   set source (drop=amount) key=acct / unique;
+MPRINT(CODE):   end;
+MPRINT(CODE):   toplevel=acct;
+MPRINT(CODE):   acct=_acct;
+MPRINT(CODE):   parent=_parent;
+MPRINT(CODE):   _error_=0;
+MPRINT(CODE):   drop _:;
+MPRINT(CODE):   run;
+
+NOTE: There were 14 observations read from the data set WORK.SOURCE.
+NOTE: The data set WORK.OPTION1 has 14 observations and 4 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+MPRINT(CODE):   proc summary data=option1 nway noprint;
+MPRINT(CODE):   class toplevel;
+MPRINT(CODE):   var amount;
+MPRINT(CODE):   output out=sum1 sum=;
+MPRINT(CODE):   run;
+NOTE: There were 14 observations read from the data set WORK.OPTION1.
+NOTE: The data set WORK.SUM1 has 2 observations and 4 variables.
+NOTE: PROCEDURE SUMMARY used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+MPRINT(CODE):   * option 2: but, even better is to derive the hierarchy ;
+MPRINT(CODE):   * there are many ways to do this, this is just one example ;
+MPRINT(CODE):   data option2;
+MPRINT(CODE):   set source;
+MPRINT(CODE):   length hier $200;
+MPRINT(CODE):   * buffer variable, could be 32K long max ;
+MPRINT(CODE):   _acct=acct;
+MPRINT(CODE):   _parent=parent;
+MPRINT(CODE):   do while (not missing(parent));
+MPRINT(CODE):   hier=catx("|",acct,hier);
+MPRINT(CODE):   acct=parent;
+MPRINT(CODE):   set source (drop=amount) key=acct / unique;
+MPRINT(CODE):   end;
+MPRINT(CODE):   hier=catx("|",acct,hier);
+MPRINT(CODE):   acct=_acct;
+MPRINT(CODE):   parent=_parent;
+MPRINT(CODE):   _error_=0;
+MPRINT(CODE):   drop _:;
+MPRINT(CODE):   run;
+
+NOTE: There were 14 observations read from the data set WORK.SOURCE.
+NOTE: The data set WORK.OPTION2 has 14 observations and 4 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+MPRINT(CODE):   * I could "overallocate" an array below (create say 20 levels) and "clean up" (delete columns) later. ;
+MPRINT(CODE):   * Instead, process the dataset to get the max levels ;
+MPRINT(CODE):   proc sql noprint;
+MPRINT(CODE):   select max(countw(hier,"|")) into :max_hier separated by " " from option2;
+MPRINT(CODE):   quit;
+NOTE: PROCEDURE SQL used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+MAX_HIER=5
+MPRINT(CODE):   * create a dimension dataset for the accounts ;
+MPRINT(CODE):   * Note: Lev3 (the lowest level) is the same as the accts ;
+MPRINT(CODE):   data dim_acct;
+MPRINT(CODE):   length Lev1-Lev5 $3;
+MPRINT(CODE):   set option2;
+MPRINT(CODE):   array lev{*} Lev:;
+MPRINT(CODE):   do i=1 to dim(lev);
+MPRINT(CODE):   lev{i}=scan(hier,i,"|");
+MPRINT(CODE):   if missing(lev{i}) then lev{i}=lev{i-1};
+MPRINT(CODE):   * mimic coalesce function here instead of the view ;
+MPRINT(CODE):   end;
+MPRINT(CODE):   keep Lev: acct;
+MPRINT(CODE):   run;
+
+NOTE: There were 14 observations read from the data set WORK.OPTION2.
+NOTE: The data set WORK.DIM_ACCT has 14 observations and 6 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+MPRINT(CODE):   * create a view joining the dimension and fact table ;
+MPRINT(CODE):   * use proc contents for dynamic code generation ;
+MPRINT(CODE):   proc contents data=dim_acct out=contents (keep=name varnum where=(name like 'Lev%')) noprint;
+MPRINT(CODE):   run;
+NOTE: The data set WORK.CONTENTS has 5 observations and 2 variables.
+NOTE: PROCEDURE CONTENTS used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+MPRINT(CODE):   proc sql noprint;
+MPRINT(CODE):   select name into :levs separated by " " from contents order by varnum;
+MPRINT(CODE):   * the
+MPRINT(CODE):   utility macro generates a separated list suitable for SQL ;
+MPRINT(CODE):   * for this join, we are using acct as the key ;
+MPRINT(CODE):   proc sql noprint;
+MPRINT(CODE):   /* jenner: continued step */ create view joined as select
+MPRINT(SEPLIST):   d.Lev1,d.Lev2,d.Lev3,d.Lev4,d.Lev5
+MPRINT(CODE):   , f.acct, f.amount from dim_acct d inner join option2 f on d.acct=f.acct ;
+MPRINT(CODE):   quit;
+NOTE: PROCEDURE SQL used (Total process time):
+      real time           0.08 seconds
+      cpu time            0.08 seconds
+      
+
+NOTE: View joined created.
+NOTE: PROCEDURE SQL used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+MPRINT(CODE):   * now generate a summary for each level in the hierarchy ;
+MPRINT(CODE):   proc summary data=joined noprint;
+MPRINT(CODE):   class lev:;
+MPRINT(CODE):   var amount;
+MPRINT(CODE):   types (lev:) ();
+MPRINT(CODE):   output out=sum2 sum=;
+MPRINT(CODE):   run;
+NOTE: There were 14 observations read from the data set WORK.JOINED.
+NOTE: The data set WORK.SUM2 has 47 observations and 8 variables.
+NOTE: PROCEDURE SUMMARY used (Total process time):
+      real time           0.02 seconds
+      cpu time            0.02 seconds
+      
+
+1785
+1786       * finally, create a dimensional model ;
+1787
+1788       * create a dimension for the account locations ;
+1789       * apologies to India...I don't know suburb names, but love their food! ;
+1790       data dim_acct_names (index=(acct name_id));
+1791         length Name_Id 8 Acct $3 Acct_Name $100;
+1792         infile datalines dsd dlm="|";
+1793         input Acct Acct_Name;
+1794         Name_Id+1;
+1795         datalines;
+1810       ;
+1811       run;
+NOTE: Simple index ACCT has been defined.
+NOTE: Index ACCT is kept as a definition; Jenner builds no index file for a Parquet data set.
+NOTE: Simple index NAME_ID has been defined.
+NOTE: Index NAME_ID is kept as a definition; Jenner builds no index file for a Parquet data set.
+
+NOTE: The data set WORK.DIM_ACCT_NAMES has 14 observations and 3 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+1812
+1813       * create a dimension dataset for the account hierarchy ;
+1814       * for the hierarchy, we are really interested in the name, not the acct id ;
+1815       * I have decided to use a snowflake schema instead of star schema ;
+1816       * and a data step view instead of sql view ;
+1817       data dim_acct (index=(lev_id));
+1818         length Lev_Id 8 Lev1-Lev&max_hier 8;
+1819         set option2;
+1820         Lev_Id+1;
+1821         _acct=acct;
+1822         array lev{*} Lev1-Lev&max_hier;
+1823         do i=1 to dim(lev);
+1824           acct=scan(hier,i,"|");
+1825           set dim_acct_names (keep=acct name_id) key=acct / unique;
+1826           lev{i}=name_id;
+1827           if missing(lev{i}) then lev{i}=lev{i-1}; * mimic coalesce function here instead of the view ;
+1828         end;
+1829         acct=_acct;
+1830         keep Lev: Acct;
+1831         _error_=0;
+1832       run;
+NOTE: Simple index LEV_ID has been defined.
+NOTE: Index LEV_ID is kept as a definition; Jenner builds no index file for a Parquet data set.
+
+NOTE: There were 14 observations read from the data set WORK.OPTION2.
+NOTE: The data set WORK.DIM_ACCT has 14 observations and 7 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.02 seconds
+      cpu time            0.02 seconds
+      
+
+1833
+1834       * view joining account hierarchy and account names ;
+1835       data v_dim_acct/view=v_dim_acct;
+1836         length Lev_Id 8 Name1-Name&max_hier $100;
+1837         set dim_acct;
+1838         array lev{*} Lev1-Lev&max_hier;
+1839         array nam{*} Name1-Name&max_hier;
+1840         do i=1 to dim(lev);
+1841           name_id=lev{i};
+1842           set dim_acct_names (keep=name_id acct_name) key=name_id / unique;
+1843           nam{i}=acct_name;
+1844           if missing(nam{i}) then nam{i}=nam{i-1}; * mimic coalesce function here instead of the view ;
+1845         end;
+1846         keep Lev_Id Name:;
+1847         drop Name_Id;
+1848         _error_=0;
+1849       run;
+NOTE: DATA step view saved: v_dim_acct
+NOTE: DATA statement used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+1850
+1851       * create the fact table and join in the keys ;
+1852       * I will show a hash object join approach and an SQL approach ;
+1853       data fact_stores;
+1854         length Lev_Id amount 8;
+1855         set option2 (keep=acct amount);
+1856         %let _hashnum_=0;
+1857         %hash_define(data=dim_acct,       keys=acct, vars=Lev_Id);
+1858         %hash_lookup;
+1859         drop _h: acct;
+1860       run;
+MPRINT(SEPLIST):   "acct"
+MPRINT(SEPLIST):   "Lev_Id"
+MPRINT(HASH_DEFINE):   if (_n_ = 1) then do;
+MPRINT(HASH_DEFINE):   if 0 then set dim_acct ( keep=acct Lev_Id );
+MPRINT(HASH_DEFINE):   declare hash _h1 ( dataset: "dim_acct ( keep=acct Lev_Id )" , hashexp: 16 , ordered: "N" );
+MPRINT(HASH_DEFINE):   _h1.defineKey("acct");
+MPRINT(HASH_DEFINE):   _h1.defineData("Lev_Id");
+MPRINT(HASH_DEFINE):   _h1.defineDone();
+MPRINT(HASH_DEFINE):   end;
+MPRINT(HASH_DEFINE):   call missing(of Lev_Id);
+MPRINT(MULTIDATA_LOOKUP):   do while (_rc&hn=0);
+MPRINT(MULTIDATA_LOOKUP):   if () then do;
+MPRINT(MULTIDATA_LOOKUP):   output;
+MPRINT(MULTIDATA_LOOKUP):   end;
+MPRINT(MULTIDATA_LOOKUP):   _rc&hn=&hn..find_next();
+MPRINT(MULTIDATA_LOOKUP):   end;
+MPRINT(HASH_LOOKUP):   _rc_h1 = _h1.find();
+NOTE: There were 14 observations read from the data set WORK.DIM_ACCT.
+
+NOTE: There were 14 observations read from the data set WORK.OPTION2.
+NOTE: The data set WORK.FACT_STORES has 14 observations and 3 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+1861
+1862       * via SQL ;
+1863       proc sql;
+1864         create table fact_stores as
+1865         select
+1866           t2.Lev_Id
+1867           ,t1.Amount
+1868         from
+1869           option2 t1
+1870         left join
+1871           dim_acct t2
+1872         on
+1873           t1.acct=t2.acct
+1874         ;
+NOTE: Table WORK.FACT_STORES created, with 14 rows and 2 columns.
+1875       quit;
+NOTE: PROCEDURE SQL used (Total process time):
+      real time           0.02 seconds
+      cpu time            0.02 seconds
+      
+
+1876
+1877       * create a view for reporting (proc summary) ;
+1878       * use proc contents for dynamic code generation ;
+1879       proc contents data=v_dim_acct out=contents (keep=name varnum where=(name like 'Name%')) noprint;
+1880       run;
+NOTE: The data set WORK.CONTENTS has 5 observations and 2 variables.
+NOTE: PROCEDURE CONTENTS used (Total process time):
+      real time           0.03 seconds
+      cpu time            0.03 seconds
+      
+
+1881
+1882       * the %seplist utility macro generates a separated list suitable for SQL ;
+1883       * for this join, we are using acct as the key ;
+1884       proc sql noprint;
+1885         select name into :levs separated by " " from contents order by varnum;
+1886         create view v_fact_stores as
+1887           select
+1888             %seplist(&levs,prefix=l.)
+1889             ,f.amount
+1890           from
+1891             fact_stores f
+1892           left join
+1893             v_dim_acct l
+1894           on
+1895             f.lev_id=l.lev_id
+1896         ;
+1897       quit;
+MPRINT(SEPLIST):   l.Name1,l.Name2,l.Name3,l.Name4,l.Name5
+NOTE: View v_fact_stores created.
+NOTE: PROCEDURE SQL used (Total process time):
+      real time           0.04 seconds
+      cpu time            0.04 seconds
+      
+
+1898
+1899       proc summary data=v_fact_stores noprint;
+1900         class Name:;
+1901         var amount;
+1902         types (Name:) ();
+1903         output out=sum3 sum=;
+1904       run;
+NOTE: Executing DATA step view: v_dim_acct
+
+NOTE: There were 14 observations read from the data set WORK.DIM_ACCT.
+NOTE: There were 14 observations read from the data set WORK.V_FACT_STORES.
+NOTE: The data set WORK.SUM3 has 47 observations and 8 variables.
+NOTE: PROCEDURE SUMMARY used (Total process time):
+      real time           0.07 seconds
+      cpu time            0.07 seconds
+      
+

@@ -1,0 +1,6 @@
+                                                   The Jenner System               05:51 Friday, December 18, 2026     1
+
+                                      oldstring                    newstring
+
+                                      C A B B A G E 3 2 1 1 2 3    C A B G E 3 2 1
+

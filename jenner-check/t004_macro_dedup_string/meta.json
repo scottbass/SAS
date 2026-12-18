@@ -1,0 +1,7 @@
+{
+  "bundle": "t004_macro_dedup_string",
+  "source_file": "Macro/dedup_string.sas",
+  "source_blob_sha": "8870e721d4079edb4608ba19f090b5fbc5a492d8",
+  "source_commit": "8a51b0ba4a8d26e6dc481659bdc7bdfdfb52308e",
+  "notes": "Macros parmv and dedup_string from Macro/ (unmodified) plus the data step usage from the macro header comment."
+}
