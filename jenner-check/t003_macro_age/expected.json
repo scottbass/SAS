@@ -1,0 +1,18 @@
+{
+  "_captured_at": "2026-12-18T05:51:42.816887Z",
+  "_captured_run_id": "r_c780e76debf0432e9c9ac478651d21b7",
+  "status": "ok",
+  "exit_code": 0,
+  "log_contains": [
+    "NOTE: The data set WORK.AGES has 1 observations and 4 variables.",
+    "NOTE: PROCEDURE PRINT used (Total process time):"
+  ],
+  "log_does_not_contain": [
+    "\nERROR:",
+    "[JENNER-ERROR"
+  ],
+  "diagnostics": {
+    "parse_warnings": [],
+    "runtime_warnings": []
+  }
+}

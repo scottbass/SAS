@@ -1,0 +1,7 @@
+{
+  "bundle": "t003_macro_age",
+  "source_file": "Macro/age.sas",
+  "source_blob_sha": "1d110bbb34a04da3eee03f8c585605a58b74e37e",
+  "source_commit": "8a51b0ba4a8d26e6dc481659bdc7bdfdfb52308e",
+  "notes": "Macros parmv and age from Macro/ (unmodified) plus the data step usage from the macro header comment."
+}

@@ -1,0 +1,18 @@
+{
+  "_captured_at": "2026-12-18T05:51:44.329020Z",
+  "_captured_run_id": "r_1c65a2bac0374b74bcebb2b09fe0337f",
+  "status": "ok",
+  "exit_code": 0,
+  "log_contains": [
+    "NOTE: The data set WORK.DEDUP has 1 observations and 2 variables.",
+    "NOTE: PROCEDURE PRINT used (Total process time):"
+  ],
+  "log_does_not_contain": [
+    "\nERROR:",
+    "[JENNER-ERROR"
+  ],
+  "diagnostics": {
+    "parse_warnings": [],
+    "runtime_warnings": []
+  }
+}

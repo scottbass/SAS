@@ -1,0 +1,20 @@
+{
+  "_captured_at": "2026-12-18T05:51:41.201776Z",
+  "_captured_run_id": "r_96cc8c721398472aac7f59a0620da3a7",
+  "status": "ok",
+  "exit_code": 0,
+  "log_contains": [
+    "VARS=Name Sex Age Height Weight",
+    "NVARS=5",
+    "HAS_AGE=3",
+    "QUOTED='foo'"
+  ],
+  "log_does_not_contain": [
+    "\nERROR:",
+    "[JENNER-ERROR"
+  ],
+  "diagnostics": {
+    "parse_warnings": [],
+    "runtime_warnings": []
+  }
+}

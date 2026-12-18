@@ -1,0 +1,7 @@
+{
+  "bundle": "t001_parent_child_index",
+  "source_file": "Programs/Parent-Child-Index.sas",
+  "source_blob_sha": "7ed0d49015f218460b9485471236d5cd54c7ad11",
+  "source_commit": "8a51b0ba4a8d26e6dc481659bdc7bdfdfb52308e",
+  "notes": "Programs/Parent-Child-Index.sas prefixed with the repo macros parmv, loop, seplist, hash_define, hash_lookup that it calls (unmodified); data is the script own datalines. Runs the whole script."
+}

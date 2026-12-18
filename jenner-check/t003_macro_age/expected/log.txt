@@ -1,0 +1,493 @@
+1          /* cap input rows for the captured run */
+2          options obs=100;
+NOTE: Option OBS changed to 100.
+3
+4          /*=====================================================================
+5          Program Name            : parmv.sas
+6          Purpose                 : Macro parameter validation utility.
+7                                    Returns parmerr=1 and writes ERROR message
+8                                    to log for parameters with invalid values.
+9          SAS Version             : SAS 8.2
+10         Input Data              : N/A
+11         Output Data             : N/A
+12
+13         Macros Called           : None
+14
+15         Originally Written by   : Tom Hoffman
+16         Date                    : 09SEP1996
+17         Program Version #       : 1.0
+18
+19         =======================================================================
+20
+21         Scott Bass (sas_l_739@yahoo.com.au)
+22
+23         This code is licensed under the Unlicense license.
+24         For more information, please refer to http://unlicense.org/UNLICENSE.
+25
+26         This is free and unencumbered software released into the public domain.
+27
+28         Anyone is free to copy, modify, publish, use, compile, sell, or
+29         distribute this software, either in source code form or as a compiled
+30         binary, for any purpose, commercial or non-commercial, and by any
+31         means.
+32
+33         This is original work created by Tom Hoffman.
+34         Placed into the public domain with permission.
+35
+36         =======================================================================
+37
+38         Modification History    :
+39
+40         Programmer              : Tom Hoffman
+41         Date                    : 16MAR1998
+42         Change/reason           : Replaced QTRIM autocall macro with QSYSFUNC
+43                                   and TRIM in order to avoid conflict with the
+44                                   i command line macro.
+45         Program Version #       : 1.1
+46
+47         Programmer              : Tom Hoffman
+48         Date                    : 04OCT1999
+49         Change/reason           : Added _val=NONNEGATIVE. Converted _val=0 1 to
+50                                   map N NO F FALSE OFF --> 0 and Y YES T TRUE
+51                                   ON --> 1. Added _varchk parameter to support
+52                                   variables assumed to be defined before macro
+53                                   invocation.
+54         Program Version #       : 1.2
+55
+56         Programmer              : Tom Hoffman
+57         Date                    : 12APR00
+58         Change/reason           : Changed the word 'parameter' in the message
+59                                   text to 'macro variable' when _varchk=1.
+60                                   Fixed NONNEGATIVE option.
+61         Program Version #       : 1.3
+62
+63         Programmer              : Tom Hoffman
+64         Date                    : 10JUN01
+65         Change/reason           : Added _DEF parameter. Returned S_MSG global
+66                                   macro variable.
+67         Program Version #       : 1.4
+68
+69         =====================================================================*/
+70
+71         /*---------------------------------------------------------------------
+72         Usage:
+73
+74         %macro test;
+75
+76         %local macro parmerr;
+77         %let macro = TEST;
+78
+79         %parmv(INTERVAL,   _req=1,_words=1)
+80         %parmv(IVAR,       _req=1)
+81
+82         %if (%length(&visit) > 7) %then
+83            %parmv(IVAR,    _msg=SAS name containing 7 or less characters)
+84         ;
+85         %parmv(LZERO,      _req=1)
+86         %parmv(UZERO,      _req=1)
+87         %parmv(HIGH,       _req=1,_val=0 1)
+88         %parmv(DAY,        _req=1)
+89         %parmv(PRINT,      _req=1,_val=0 1)
+90
+91         %if (&parmerr) %then %goto quit;
+92         ....
+93         %quit:
+94
+95         %mend test;
+96
+97         -----------------------------------------------------------------------
+98         Notes:
+99
+100        =======================================================================
+101        This code was developed by HOFFMAN CONSULTING as part of a FREEWARE
+102        macro tool set. Its use is restricted to current and former clients of
+103        HOFFMAN CONSULTING as well as other professional colleagues. Questions
+104        and suggestions may be sent to TRHoffman@sprynet.com.
+105
+106        Note:  I have received permission from Tom Hoffman to use this macro.
+107        Scott Bass
+108        =======================================================================
+109
+110        The calling macro requires two local variables, PARMERR and MACRO,
+111        where MACRO's value equals the name of the calling macro.
+112
+113        Invoke macro %parmv once for each macro parameter. After the last
+114        invocation branch to the macro's end whenever PARMERR equals 1 (e.g.,
+115        %if (&parmerr) %then %goto quit;).
+116
+117        Macro %parmv can be disabled (except for changing case) by setting the
+118        global macro variable S_PARMV to 0.
+119
+120        Macros using the %parmv tool may not have any parameters in common
+121        with parmv parameters.
+122
+123        Use the _MSG parameter to set parmerr to 1 and issue a message based on
+124        validation criteria within the calling program.
+125
+126        Note that for efficiency reasons, parmv does not validate its own
+127        parameters. Only code valid values for the _REQ, _WORDS, _CASE, and
+128        _VARCHK parameters.
+129
+130        For macros that require 'many' non-parameter macro variables that may
+131        not be defined by the programming environment, consider using the
+132        CHKMVARS macro rather than setting _varchk=1. Both methods will work,
+133        but note that DICTIONARY.MACROS is opened each time that parmv is
+134        invoked with _varchk=1.
+135        --------------------------------------------------------------------*/
+136
+137        %macro parmv
+138        /*---------------------------------------------------------------------
+139        Macro parameter validation utility. Returns parmerr=1 and writes
+140        ERROR message to log for parameters with invalid values.
+141        ---------------------------------------------------------------------*/
+142        (_PARM     /* Macro parameter name (REQ)                             */
+143        ,_VAL=     /* List of valid values or POSITIVE for any positive      */
+144                   /* integer or NONNEGATIVE for any non-negative integer.   */
+145                   /* When _val=0 1, OFF N NO F FALSE and ON Y YES T TRUE    */
+146                   /* (case insensitive) are acceptable aliases for 0 and 1  */
+147                   /* respectively.                                          */
+148        ,_REQ=0    /* Value required? 0=No, 1=Yes.                           */
+149        ,_WORDS=0  /* Multiple values allowed? 0=No ,1=Yes                   */
+150        ,_CASE=U   /* Convert case of parameter value & _val? U=upper,       */
+151                   /* L=lower,N=no conversion.                               */
+152        ,_MSG=     /* When specified, set parmerr to 1 and writes _msg as the*/
+153                   /* last error message.                                    */
+154        ,_VARCHK=0 /* 0=Assume that variable defined by _parm exists.        */
+155                   /* 1=Check for existence - issue global statement if not  */
+156                   /* defined (and _req=0).                                  */
+157        ,_DEF=     /* Default parameter value when not assigned by calling   */
+158                   /* macro.                                                 */
+159        );
+160
+161        %local _word _n _vl _pl _ml _error _parm_mv;
+162        %global s_parmv s_msg;  /* in case not in global environment */
+163
+164        %*---------------------------------------------------------------------
+165        Initialize error flags, and valid (vl) flag.
+166        ----------------------------------------------------------------------;
+167        %if (&parmerr = ) %then %do;
+168           %let parmerr = 0;
+169           %let s_msg = ;
+170        %end;
+171        %let _error = 0;
+172
+173        %*---------------------------------------------------------------------
+174        Support undefined values of the _PARM macro variable.
+175        ----------------------------------------------------------------------;
+176        %if (&_varchk) %then %do;
+177           %let _parm_mv = macro variable;
+178           %if ^%symexist(&_parm) %then %do;
+179              %if (&_req) %then
+180                 %local &_parm
+181              ;
+182              %else
+183                 %global &_parm
+184              ; ;
+185           %end;
+186        %end;
+187        %else %let _parm_mv = parameter;
+188
+189        %*---------------------------------------------------------------------
+190        Get lengths of _val, _msg, and _parm to use as numeric switches.
+191        ----------------------------------------------------------------------;
+192        %let _vl = %length(&_val);
+193        %let _ml = %length(&_msg);
+194        %if %length(&&&_parm) %then
+195           %let _pl = %length(%qsysfunc(trim(&&&_parm)));
+196        %else %if %length(&_def) %then %do;
+197           %let _pl = %length(&_def);
+198           %let &&_parm = &_def;
+199        %end;
+200        %else %let _pl = 0;
+201
+202        %*---------------------------------------------------------------------
+203        When _MSG is not specified, change case of the parameter and valid
+204        values conditional on the value of the _CASE parameter.
+205        ----------------------------------------------------------------------;
+206        %if ^(&_ml) %then %do;
+207           %let _parm = %upcase(&_parm);
+208           %let _case = %upcase(&_case);
+209
+210           %if (&_case = U) %then %do;
+211              %let &_parm = %qupcase(&&&_parm);
+212              %let _val = %qupcase(&_val);
+213           %end;
+214           %else %if (&_case = L) %then %do;
+215              %if (&_pl) %then %let &_parm = %qsysfunc(lowcase(&&&_parm));
+216              %if (&_vl) %then %let _val = %qsysfunc(lowcase(&_val));
+217           %end;
+218           %else %let _val = %quote(&_val);
+219
+220        %*---------------------------------------------------------------------
+221        When _val=0 1, map supported aliases into 0 or 1.
+222        ----------------------------------------------------------------------;
+223           %if (&_val = 0 1) %then %do;
+224              %let _val=%quote(0 (or OFF NO N FALSE F) 1 (or ON YES Y TRUE T));
+225              %if %index(%str( OFF NO N FALSE F ),%str( &&&_parm )) %then
+226                 %let &_parm = 0;
+227              %else %if %index(%str( ON YES Y TRUE T ),%str( &&&_parm )) %then
+228                 %let &_parm = 1;
+229           %end;
+230        %end;
+231
+232        %*---------------------------------------------------------------------
+233        Bail out when no parameter validation is requested
+234        ----------------------------------------------------------------------;
+235        %if (&s_parmv = 0) %then %goto quit;
+236
+237        %*---------------------------------------------------------------------
+238        Error processing - parameter value not null
+239
+240        Error 1: Invalid value - not a positive integer
+241        Error 2: Invalid value - not in valid list
+242        Error 3: Single value only
+243        Error 4: Value required.
+244        Error 5: _MSG specified
+245        ----------------------------------------------------------------------;
+246        %if (&_ml) %then %let _error = 5;
+247
+248        %*---------------------------------------------------------------------
+249        Macro variable specified by _PARM is not null.
+250        ----------------------------------------------------------------------;
+251        %else %if (&_pl) %then %do;
+252
+253        %*---------------------------------------------------------------------
+254        Loop through possible list of words in the _PARM macro variable.
+255        -----------------------------------------------------------------------;
+256           %if ((&_vl) | ^(&_words)) %then %do;
+257              %let _n = 1;
+258              %let _word = %qscan(&&&_parm,1,%str( ));
+259        %*---------------------------------------------------------------------
+260        Check against valid list for each word in macro parameter
+261        ----------------------------------------------------------------------;
+262              %do %while (%length(&_word));
+263
+264        %*---------------------------------------------------------------------
+265        Positive integer check.
+266        ----------------------------------------------------------------------;
+267                 %if (&_val = POSITIVE) %then %do;
+268                    %if %sysfunc(verify(&_word,0123456789)) %then
+269                       %let _error = 1;
+270                    %else %if ^(&_word) %then %let _error = 1;
+271                 %end;
+272
+273        %*---------------------------------------------------------------------
+274        Non-negative integer check.
+275        ----------------------------------------------------------------------;
+276                 %else %if (&_val = NONNEGATIVE) %then %do;
+277                    %if %sysfunc(verify(&_word,0123456789)) %then
+278                       %let _error = 1;
+279                 %end;
+280
+281        %*---------------------------------------------------------------------
+282        Check against valid list. Note blank padding.
+283        ----------------------------------------------------------------------;
+284                 %else %if (&_vl) %then %do;
+285                    %if ^%index(%str( &_val ),%str( &_word )) %then
+286                       %let _error = 2;
+287                 %end;
+288
+289        %*---------------------------------------------------------------------
+290        Get next word from parameter value
+291        -----------------------------------------------------------------------;
+292                 %let _n = %eval(&_n + 1);
+293                 %let _word = %qscan(&&&_parm,&_n,%str( ));
+294              %end; %* for each word in parameter value;
+295
+296        %*---------------------------------------------------------------------
+297        Check for multiple _words. Set error flag if not allowed.
+298        ----------------------------------------------------------------------;
+299              %if (&_n ^= 2) & ^(&_words) %then %let _error = 3;
+300
+301           %end; %* valid not null ;
+302
+303        %end; %* parameter value not null ;
+304
+305        %*---------------------------------------------------------------------
+306        Error processing - Parameter value null
+307
+308        Error 4: Value required.
+309        ----------------------------------------------------------------------;
+310        %else %if (&_req) %then %let _error = 4;
+311
+312        %*---------------------------------------------------------------------
+313        Write error messages
+314        ----------------------------------------------------------------------;
+315        %if (&_error) %then %do;
+316           %let parmerr = 1;
+317           %put %str( );
+318           %put ERROR: Macro %upcase(&macro) user error.;
+319
+320           %if (&_error = 1) %then %do;
+321              %put ERROR: &&&_parm is not a valid value for the &_parm &_parm_mv..;
+322              %put ERROR: Only positive integers are allowed.;
+323              %let _vl = 0;
+324           %end;
+325
+326           %else %if (&_error = 2) %then
+327              %put ERROR: &&&_parm is not a valid value for the &_parm &_parm_mv..;
+328
+329           %else %if (&_error = 3) %then %do;
+330              %put ERROR: &&&_parm is not a valid value for the &_parm &_parm_mv..;
+331              %put ERROR: The &_parm &_parm_mv may not have multiple values.;
+332           %end;
+333
+334           %else %if (&_error = 4) %then
+335              %put ERROR: A value for the &_parm &_parm_mv is required.;
+336
+337           %else %if (&_error = 5) %then %do;
+338              %if (&_parm ^= ) %then
+339              %put ERROR: &&&_parm is not a valid value for the &_parm &_parm_mv..;
+340              %put ERROR: &_msg..;
+341           %end;
+342
+343           %if (&_vl) %then
+344              %put ERROR: Allowable values are: &_val..;
+345
+346           %if %length(&_msg) %then %let s_msg = &_msg;
+347           %else %let s_msg = Problem with %upcase(&macro) parameter values - see LOG for details.;
+348
+349        %end; %* errors ;
+350
+351        %quit:
+352
+353        %*---------------------------------------------------------------------
+354        Unquote the the parameter value, unless it contains an ampersand or
+355        percent sign.
+356        ----------------------------------------------------------------------;
+357        %if ^%sysfunc(indexc(&&&_parm,%str(&%%))) %then
+358           %let &_parm = %unquote(&&&_parm);
+359
+360        %mend;
+361
+362        /******* END OF FILE *******//*=====================================================================
+363        Program Name            : age.sas
+364        Purpose                 : Determines a person's age in <units>
+365                                  based on a reference date
+366        SAS Version             : SAS 8.2
+367        Input Data              : N/A
+368        Output Data             : N/A
+369
+370        Macros Called           : parmv
+371
+372        Originally Written by   : Scott Bass
+373        Date                    : 30MAY2006
+374        Program Version #       : 1.0
+375
+376        =======================================================================
+377
+378        Scott Bass (sas_l_739@yahoo.com.au)
+379
+380        This code is licensed under the Unlicense license.
+381        For more information, please refer to http://unlicense.org/UNLICENSE.
+382
+383        This is free and unencumbered software released into the public domain.
+384
+385        Anyone is free to copy, modify, publish, use, compile, sell, or
+386        distribute this software, either in source code form or as a compiled
+387        binary, for any purpose, commercial or non-commercial, and by any
+388        means.
+389
+390        =======================================================================
+391
+392        Modification History    : Original version
+393
+394        =====================================================================*/
+395
+396        /*---------------------------------------------------------------------
+397        Usage:
+398
+399        data _null_;
+400           dob = "25Dec60"d;
+401           end = "25Dec05"d;
+402
+403           age1 = %age(dob);                   * age in years from today() ;
+404           age2 = %age(dob,end);               * age in years from 25Dec05 ;
+405           age3 = %age(dob,end,units=month);   * age in months from 25Dec05 ;
+406           age4 = %age(dob,units=day);         * age in days from today() ;
+407
+408           put (dob end) (=date7. +1) (age1-age4) (=);
+409        run;
+410
+411        -----------------------------------------------------------------------
+412        Notes:
+413
+414        This macro must be used in a context valid for a function call,
+415        eg. inside a data step.
+416
+417        It returns an RVALUE, so it must be assigned to a variable,
+418        i.e. be called on the right hand side of an equals sign.
+419
+420        Code copied from various postings to comp.soft-sys.sas.
+421        ---------------------------------------------------------------------*/
+422
+423        %macro age
+424        /*---------------------------------------------------------------------
+425        Determines a person's age in <units> (default = years)
+426        based on a reference date.
+427        ---------------------------------------------------------------------*/
+428        (BEGDATE       /* Beginning date (REQ).                              */
+429                       /* Usually a person's DOB.                            */
+430        ,ENDDATE       /* End date (Opt).                                    */
+431                       /* If not specified, TODAY() is used.                 */
+432        ,UNITS=YEAR    /* Units (REQ).                                       */
+433                       /* Default is year.  Valid values are                 */
+434                       /* Y YEAR M MONTH D DAY.                              */
+435        );
+436
+437        %local macro parmerr enddate;
+438        %let macro = &sysmacroname;
+439
+440        %* set default end date if it was not specified ;
+441        %if (%superq(enddate) = %str( )) %then %let enddate = %sysfunc(today());
+442
+443        %* check input parameters ;
+444        %parmv(BEGDATE,      _req=1,_words=0)
+445        %parmv(ENDDATE,      _req=1,_words=0)
+446        %parmv(UNITS,        _req=1,_words=0,_case=U,_val=Y YEAR M MONTH D DAY)
+447
+448        %if (&parmerr) %then %goto quit;
+449
+450        %if (%upcase(%substr(&units,1,1)) = Y) %then %do;
+451           floor((intck('month',&begdate,&enddate) - (day(&enddate)<day(&begdate)))/12)
+452        %end;
+453        %else
+454        %if (%upcase(%substr(&units,1,1)) = M) %then %do;
+455           floor((intck('month',&begdate,&enddate) - (day(&enddate)<day(&begdate))))
+456        %end;
+457        %else
+458        %if (%upcase(%substr(&units,1,1)) = D) %then %do;
+459           &enddate - &begdate
+460        %end;
+461
+462        %quit:
+463        %* if (&parmerr) %then %abort;
+464
+465        %mend;
+466
+467        /******* END OF FILE *******/
+468
+469        /* caller: exercise the macros above */
+470        data ages;
+471           dob = "25Dec60"d;
+472           end = "25Dec05"d;
+473           age2 = %age(dob,end);
+474           age3 = %age(dob,end,units=month);
+475           put (dob end) (=date7. +1) (age2 age3) (=);
+476        run;
+dob=25DEC60  end=25DEC05 age2=45 age3=540
+
+NOTE: The data set WORK.AGES has 1 observations and 4 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+477        proc print data=ages noobs; run;
+
+NOTE: There were 1 observations read from the data set WORK.AGES.
+NOTE: PROCEDURE PRINT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
